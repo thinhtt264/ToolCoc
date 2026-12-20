@@ -227,10 +227,11 @@ class CampaignCardFeatureMatcher:
             support = int(inliers.sum())
             if scale > 2.1:
                 # Zoomed portraits can be cropped by the card. Require
-                # consistent matches spread across the visible portrait.
-                locations = np.unique(card_points[inliers.ravel() != 0], axis=0)
-                if len(locations) < 10 or support / count < 0.8:
+                # consistent matches spread across the visible portrait, then
+                # rank distinct locations by the same minimum as other matches.
+                if support / count < 0.8:
                     continue
+                locations = np.unique(card_points[inliers.ravel() != 0], axis=0)
                 coverage = np.ptp(locations, axis=0) / (card.shape[1], card.shape[0])
                 if np.any(coverage < 0.2):
                     continue

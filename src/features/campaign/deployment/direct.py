@@ -916,7 +916,12 @@ def deploy_formation_direct(
                 count += 1
                 deployed.append(card.name)
                 occupied_slots.add((placement.row, placement.column))
-                if card_cache is not None and cached is None and identity_verified and not redirected:
+                if (
+                    card_cache is not None
+                    and cached != (family, card.tier)
+                    and identity_verified
+                    and not redirected
+                ):
                     card_cache.remember_available(card_frame.image, point, card)
                 if (
                     card.name.casefold() != placement.tatari.name.casefold()

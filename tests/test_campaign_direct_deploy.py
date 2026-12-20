@@ -90,6 +90,30 @@ def test_stage_50_43_confirms_first_drag_without_a_visible_board_badge():
     )
 
 
+def test_stage_56_10_confirms_orchitoria_in_first_column():
+    from gametool.features.campaign.deployment.direct import (
+        _confirmed_drag_position,
+        _confirmed_new_slot_evidence,
+    )
+    from gametool.features.campaign.runtime import CampaignRuntime
+
+    fixtures = Path(__file__).parent / "fixtures"
+    before = cv2.imread(str(fixtures / "campaign_56-10_orchitoria_before_0008.jpg"))
+    after = cv2.imread(str(fixtures / "campaign_56-10_orchitoria_after_0016.jpg"))
+    assert before is not None and after is not None
+    runtime = CampaignRuntime(fixtures.parents[1] / "assets")
+    card = runtime.catalog.find_name("Orchitoria")[0]
+
+    assert runtime.count.read(before) == 0
+    assert runtime.count.read(after) == 1
+    observed, _ = _confirmed_new_slot_evidence(before, after, runtime.board, (1, 1), card)
+    assert observed == (1, 1)
+    assert _confirmed_drag_position(before, after, (1, 1), set(), Point(55, 645), 1, runtime.count)
+    assert not _confirmed_drag_position(
+        before, after, (1, 2), set(), Point(55, 645), 1, runtime.count
+    )
+
+
 def test_stage_17_29_recognizes_visible_cobbledon_in_rock_roster():
     from gametool.features.campaign.deployment.deploy import _identify_roster_card
     from gametool.features.campaign.runtime import CampaignRuntime
@@ -1765,6 +1789,31 @@ def test_direct_deploy_uses_available_tier_of_the_same_family():
     assert any(action[0] == "drag" and action[1] == Point(454, 645) for action in actions)
 
 
+def test_direct_deploy_saves_new_tier_after_correcting_stale_cache(tmp_path):
+    from gametool.features.campaign.card_cache import CampaignCardCache
+    from gametool.features.campaign.deployment.direct import deploy_formation_direct
+    from gametool.features.campaign.runtime import CampaignRuntime
+
+    frame, lookup, source, controller, board, reader, _, _ = _single_pandaroot_game()
+    assets = Path(__file__).resolve().parents[1] / "assets"
+    old_card = CampaignRuntime(assets).catalog.find_name("Pandaroo")[0]
+    rows = [list(row) for row in lookup.formation.board]
+    rows[2][1] = old_card
+    lookup = replace(lookup, formation=replace(lookup.formation, board=tuple(map(tuple, rows))))
+    point = Point(276, 645)
+    cache = CampaignCardCache(tmp_path, "evolved-card", assets)
+    cache.remember_available(frame.image, point, old_card)
+    assert cache.match(frame.image, point, "available", "grass") == ("pandaroo", 1)
+
+    outcome = deploy_formation_direct(
+        frame, lookup, source, controller, board, reader, card_cache=cache
+    )
+
+    assert outcome.substitutions == (("Pandaroo T1", "Pandaroot T2"),)
+    restored = CampaignCardCache(tmp_path, "evolved-card", assets)
+    assert restored.match(frame.image, point, "available", "grass") == ("pandaroo", 2)
+
+
 def test_direct_deploy_uses_t2_when_formation_requests_t3():
     from gametool.features.campaign.deployment.direct import deploy_formation_direct
     from gametool.features.campaign.runtime import CampaignRuntime
@@ -1944,6 +1993,38 @@ def test_stage_53_60_confirms_lightning_roster_identity(point, expected, tmp_pat
     card = _confirmed_roster_card(before, after, point, runtime.board, "lightning", cache)
 
     assert card == runtime.catalog.find_name(expected)[0]
+
+
+@pytest.mark.parametrize(
+    ("point", "name", "family", "tier", "stale_name"),
+    [
+        (Point(55, 645), "Boltallion", "Zapuni", 4, None),
+        (Point(55, 645), "Boltallion", "Zapuni", 4, "Voltmare"),
+        (Point(233, 645), "Zapantler", "Voltfawn", 3, None),
+    ],
+)
+def test_stage_54_20_confirms_lightning_card_after_scroll(
+    point, name, family, tier, stale_name, tmp_path
+):
+    from gametool.features.campaign.card_cache import CampaignCardCache
+    from gametool.features.campaign.deployment.direct import _confirmed_roster_card
+    from gametool.features.campaign.runtime import CampaignRuntime
+
+    root = Path(__file__).resolve().parents[1]
+    before = cv2.imread(str(root / "tests/fixtures/campaign_54-20_lightning_roster_0162.jpg"))
+    after = cv2.imread(str(root / "tests/fixtures/campaign_54-20_lightning_roster_0163.jpg"))
+    assert before is not None and after is not None
+    runtime = CampaignRuntime(root / "assets")
+    cache = CampaignCardCache(tmp_path, "stage-54-20", root / "assets")
+    if stale_name is not None:
+        cache.remember_available(before, point, runtime.catalog.find_name(stale_name)[0])
+        assert cache.match(after, point, "available", "lightning") == ("zapuni", 3)
+
+    card = _confirmed_roster_card(before, after, point, runtime.board, "lightning", cache)
+
+    assert card is not None
+    assert (card.name, card.family, card.tier) == (name, family, tier)
+    assert cache.match(after, point, "available", "lightning") is None
 
 
 @pytest.mark.parametrize(

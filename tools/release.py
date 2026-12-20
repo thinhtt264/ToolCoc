@@ -17,13 +17,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError
 
-import boto3
 from botocore.exceptions import ClientError
 from cryptography.hazmat.primitives import serialization
-from packaging.version import Version
-
 from gametool import __version__
 from gametool.updater.http import _open_https
+from packaging.version import Version
+from release_r2 import r2_client
 
 
 def digest(path: Path) -> tuple[str, int]:
@@ -83,8 +82,7 @@ def main() -> None:
             raise SystemExit("Release sequence must exceed published manifest")
         if Version(args.version) < Version(published["app"]["latest_version"]):
             raise SystemExit("Cannot publish an older app version")
-    if not os.environ.get("R2_ACCESS_KEY_ID") or not os.environ.get("R2_SECRET_ACCESS_KEY"):
-        raise SystemExit("Set R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY")
+    client = r2_client()
     app_file = Path("dist/GameToolUpdate.exe")
     if not app_file.is_file():
         raise SystemExit("Build dist/GameToolUpdate.exe first on Windows")
@@ -100,15 +98,7 @@ def main() -> None:
 
     if key.public_key().public_bytes_raw() not in PUBLIC_KEYS:
         raise SystemExit("Private key does not match embedded public key")
-    endpoint = "https://d9759ee1fe719d728742e4714564100b.r2.cloudflarestorage.com"
     public = "https://pub-732846c85342468eb151e46b6250460e.r2.dev"
-    client = boto3.client(
-        "s3",
-        endpoint_url=endpoint,
-        region_name="auto",
-        aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-        aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
-    )
     objects = {
         f"releases/v{args.version}/GameToolUpdate.exe": app_file,
         f"releases/v{args.version}/assets-{args.assets_version}.zip": output,
