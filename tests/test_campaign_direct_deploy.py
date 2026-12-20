@@ -65,6 +65,31 @@ def test_direct_deploy_confirms_droppit_on_intermediate_board_with_red_badges():
     )
 
 
+def test_stage_50_43_confirms_first_drag_without_a_visible_board_badge():
+    from gametool.features.campaign.deployment.direct import (
+        _confirmed_drag_position,
+        _confirmed_new_slot_evidence,
+    )
+    from gametool.features.campaign.runtime import CampaignRuntime
+
+    fixtures = Path(__file__).parent / "fixtures"
+    before = cv2.imread(str(fixtures / "campaign_50-43_lickflicker_before.jpg"))
+    after = cv2.imread(str(fixtures / "campaign_50-43_lickflicker_after.jpg"))
+    runtime = CampaignRuntime(fixtures.parents[1] / "assets")
+    card = runtime.catalog.find_name("Lickflicker")[0]
+
+    assert runtime.count.read(before) == 0
+    assert runtime.count.read(after) == 1
+    assert _confirmed_new_slot_evidence(before, after, runtime.board, (1, 2), card) == (
+        (1, 2),
+        True,
+    )
+    assert _confirmed_drag_position(before, after, (1, 2), set(), Point(55, 645), 1, runtime.count)
+    assert not _confirmed_drag_position(
+        before, after, (2, 2), set(), Point(55, 645), 1, runtime.count
+    )
+
+
 def test_stage_17_29_recognizes_visible_cobbledon_in_rock_roster():
     from gametool.features.campaign.deployment.deploy import _identify_roster_card
     from gametool.features.campaign.runtime import CampaignRuntime
@@ -649,7 +674,6 @@ def test_stage_32_61_confirms_solaflora_when_empty_cell_has_badge_noise(attempt)
 
 
 def test_stage_36_15_prefers_cheerspring_at_target_over_star_effect_below():
-    from gametool.features.campaign.deployment.deploy import _new_slot
     from gametool.features.campaign.deployment.direct import _confirmed_new_slot
     from gametool.features.campaign.runtime import CampaignRuntime
 
@@ -661,8 +685,9 @@ def test_stage_36_15_prefers_cheerspring_at_target_over_star_effect_below():
     runtime = CampaignRuntime(root / "assets")
     cheerspring = runtime.catalog.find_name("Cheerspring")[0]
 
-    assert _new_slot(before, early, runtime.board) == (5, 4)
+    assert _confirmed_new_slot(before, early, runtime.board, (4, 4), cheerspring) == (4, 4)
     assert _confirmed_new_slot(before, settled, runtime.board, (4, 4), cheerspring) == (4, 4)
+    assert _confirmed_new_slot(before, early, runtime.board, (5, 4), cheerspring) == (4, 4)
 
 
 @pytest.mark.parametrize("attempt", (1, 2))

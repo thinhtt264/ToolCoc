@@ -58,8 +58,23 @@ class CampaignBoardGrid:
         return Rect(105, 194, 330, 336)
 
 
+def _has_intermediate_board_rows(image: np.ndarray) -> bool:
+    # The four interior tile boundaries remain visible when units have no badges.
+    # Cap each pixel's contribution so a sprite cannot dominate a row's contrast.
+    floor = image[280:490, 145:395]
+    contrast = cv2.absdiff(floor[6:], floor[:-6]).mean(axis=2)
+    row_contrast = np.minimum(contrast, 12).mean(axis=1)
+    for boundary in (307, 361, 415, 469):
+        index = boundary - 283
+        edge = row_contrast[index - 2 : index + 3].max()
+        surrounding = (row_contrast[index - 12] + row_contrast[index + 12]) / 2
+        if edge < 3 or edge < 2 * surrounding:
+            return False
+    return True
+
+
 def campaign_board_grid(image: np.ndarray) -> CampaignBoardGrid:
-    """Infer whether the camera has compressed the five-by-five board."""
+    """Infer the camera layout of the five-by-five board."""
     hsv = cv2.cvtColor(image[215:530, 115:420], cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, (35, 80, 140), (90, 255, 255))
     _, _, components, centers = cv2.connectedComponentsWithStats(mask)
@@ -109,9 +124,9 @@ def campaign_board_grid(image: np.ndarray) -> CampaignBoardGrid:
         for x, y, width, height, area in badges
         if 55 <= area <= 80 and 11 <= width <= 13 and 11 <= height <= 13
     )
-    if compact_badges >= 1:
+    if compact_badges >= 1 or (small >= 2 and small >= large):
         return CampaignBoardGrid(True)
-    return CampaignBoardGrid(small >= 2 and small >= large)
+    return CampaignBoardGrid(False, _has_intermediate_board_rows(image))
 
 
 def _board_slots(image: np.ndarray | None = None) -> tuple[tuple[int, int, Point], ...]:

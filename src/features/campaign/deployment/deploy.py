@@ -438,6 +438,7 @@ def _new_slot(
     before: np.ndarray, after: np.ndarray, board: CampaignBoardDetector
 ) -> tuple[int, int] | None:
     strong: list[tuple[int, int]] = []
+    newly_visible: list[tuple[int, int]] = []
     faint: list[tuple[int, int]] = []
     noisy: list[tuple[int, int]] = []
     before_grid = campaign_board_grid(before)
@@ -450,12 +451,17 @@ def _new_slot(
             after_pixels = board._badge_pixels(after, after_center)
             if before_pixels < 50 <= after_pixels:
                 strong.append((row, column))
+                if after_pixels - before_pixels >= 20:
+                    newly_visible.append((row, column))
             elif before_pixels < 30 <= after_pixels and after_pixels - before_pixels >= 20:
                 faint.append((row, column))
             elif after_pixels >= 50 and after_pixels - before_pixels >= 50:
                 noisy.append((row, column))
     if strong:
-        return strong[0] if len(strong) == 1 else None
+        if len(strong) == 1:
+            return strong[0]
+        # Ignore small threshold crossings when one cell shows a clear increase.
+        return newly_visible[0] if len(newly_visible) == 1 else None
     if faint:
         return faint[0] if len(faint) == 1 else None
     return noisy[0] if len(noisy) == 1 else None
