@@ -245,13 +245,20 @@ def compile_flow(
     screens: dict[str, dict[str, Any]] = {}
     for name, spec in flow.screens.items():
         match_specs = [spec.detect] if spec.detect else spec.detect_all or spec.detect_any or []
+        # Older asset packs ended the adventure before the milestone popup could appear.
+        legacy_adventure_accept = (
+            flow.module == "artifact_adventure"
+            and name == "accept"
+            and spec.session_end
+            and "init" in flow.screens
+        )
         entry: dict[str, Any] = {
             "detectors": [detector(item) for item in match_specs],
             "action": spec.action.model_dump(exclude_none=True) if spec.action else None,
-            "session_end": spec.session_end,
+            "session_end": spec.session_end and not legacy_adventure_accept,
             "expect_change": spec.expect_change,
             "once": spec.once,
-            "next": spec.next,
+            "next": ["init"] if legacy_adventure_accept else spec.next,
             "requires_previous": spec.requires_previous,
         }
         if spec.detect_any is not None:

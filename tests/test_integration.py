@@ -10,8 +10,10 @@ from gametool.features.artifact_adventure.engine import ClickGate, GatedInput
 
 
 class Clock:
+    time = 0.0
+
     def now(self):
-        return 0.0
+        return self.time
 
 
 class Input:
@@ -349,12 +351,18 @@ def test_real_red_choice_remains_classified_red():
     assert choice["click"][0] < 270
 
 
-def test_real_native_accept_click_finishes_session():
+@pytest.mark.parametrize(
+    ("milestone_reward", "legacy_flow"), [(False, False), (True, False), (True, True)]
+)
+def test_adventure_accept_finishes_after_returning_to_start(milestone_reward, legacy_flow):
     root = Path(__file__).resolve().parents[1]
     flow = load_flow(root / "config/artifact_adventure.yaml", root / "assets")
+    if legacy_flow:
+        flow.screens["accept"].session_end = True
+        flow.screens["accept"].next = []
     crop = cv2.imread(str(root / "tests/accept_native.png"))
-    image = np.zeros((1200, 540, 3), np.uint8)
-    image[1040:1160] = crop
+    result = np.zeros((960, 540, 3), np.uint8)
+    result[800:920] = crop
     clicks: list[Point] = []
 
     class RecordingInput:
@@ -368,13 +376,33 @@ def test_real_native_accept_click_finishes_session():
     runner = compile_flow(
         flow, root / "assets", GatedInput(RecordingInput(), ClickGate(clock, jitter=(0, 0))), clock
     )
-    runner.process(Frame(image, 0.0, 1))
+    runner.process(Frame(result, 0.0, 1))
 
     assert len(clicks) == 1
     assert 195 <= clicks[0].x <= 345
-    assert 1109 <= clicks[0].y <= 1144
-    assert runner.finished is True
+    assert 869 <= clicks[0].y <= 904
     assert runner.events[0]["screen"] == "accept"
+    if milestone_reward:
+        popup = cv2.imread(str(root / "tests/fixtures/artifact_adventure_milestone_reward.jpg"))
+        clock.time = 0.5
+        runner.process(Frame(popup, clock.time, 2))
+        assert len(clicks) == 1
+        clock.time = 1.0
+        runner.process(Frame(popup, clock.time, 3))
+        assert len(clicks) == 2
+        assert 190 <= clicks[-1].x <= 345
+        assert 848 <= clicks[-1].y <= 885
+        assert runner.events[-1]["name"] == "claim_now"
+
+    assert runner.finished is False
+    home = np.zeros_like(result)
+    home[200:302, 100:338] = cv2.imread(str(root / "assets/btn_start.png"))
+    clock.time = 2.0
+    runner.process(Frame(home, clock.time, 4))
+
+    assert runner.finished is True
+    assert runner.finished_reason == "returned_to_start"
+    assert len(clicks) == (2 if milestone_reward else 1)
 
 
 def test_diagnose_shows_candidate_score_when_below_threshold():
