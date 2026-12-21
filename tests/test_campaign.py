@@ -300,6 +300,14 @@ def test_campaign_stage_reader_decodes_single_digit_chapter():
     assert CampaignStageReader(root / "assets").read(image) == (6, 60)
 
 
+def test_campaign_stage_reader_decodes_4_61_with_antialiased_title():
+    root = Path(__file__).resolve().parents[1]
+    image = cv2.imread(str(root / "tests/fixtures/campaign_stage_4-61_top_title.png"))
+    assert image is not None
+
+    assert CampaignStageReader(root / "assets").read(image) == (4, 61)
+
+
 def test_campaign_stage_reader_decodes_single_digit_chapter_and_stage():
     root = Path(__file__).resolve().parents[1]
     image = cv2.imread(str(root / "tests/fixtures/campaign_stage_6-60_top_title.jpg"))

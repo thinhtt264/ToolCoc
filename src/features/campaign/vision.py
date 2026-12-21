@@ -264,19 +264,26 @@ class CampaignStageReader:
             for samples in self.digits.values()
         ):
             return None
-        for crop, dash_area, minimum_score, minimum_gap in (
-            (image[60:100, 190:300], 8, 0.77, 0.06),
-            (image[10:50, 175:280], 5, 0.75, 0.045),
+        for crop, dash_area, minimum_score, minimum_gap, threshold in (
+            (image[60:100, 190:300], 8, 0.77, 0.06, 190),
+            (image[10:50, 175:280], 5, 0.75, 0.045, 190),
+            # A brighter cutoff can remove antialiasing that distorts the glyph outline.
+            (image[10:50, 175:280], 5, 0.75, 0.045, 200),
         ):
-            stage = self._decode_digits(crop, dash_area, minimum_score, minimum_gap)
+            stage = self._decode_digits(crop, dash_area, minimum_score, minimum_gap, threshold)
             if stage is not None:
                 return stage
         return None
 
     def _decode_digits(
-        self, crop: np.ndarray, dash_area: int, minimum_score: float, minimum_gap: float
+        self,
+        crop: np.ndarray,
+        dash_area: int,
+        minimum_score: float,
+        minimum_gap: float,
+        threshold: int,
     ) -> tuple[int, int] | None:
-        binary = cv2.inRange(crop, (190, 190, 190), (255, 255, 255))
+        binary = cv2.inRange(crop, (threshold, threshold, threshold), (255, 255, 255))
         _, _, components, _ = cv2.connectedComponentsWithStats(binary)
         glyphs = sorted(
             (int(x), int(y), int(width), int(height))

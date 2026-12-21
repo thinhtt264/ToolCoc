@@ -129,6 +129,56 @@ def test_stage_17_29_recognizes_visible_cobbledon_in_rock_roster():
     assert (card.name, card.tier) == ("Cobbledon", 2)
 
 
+@pytest.mark.parametrize(
+    ("fixture", "point", "element", "name", "tier"),
+    [
+        ("campaign_14-50_cobbledon_roster.png", Point(232, 645), "rock", "Cobbledon", 2),
+        ("campaign_15-60_ospisces_roster.png", Point(143, 745), "water", "Ospisces", 2),
+    ],
+)
+def test_roster_card_prefers_geometrically_consistent_portrait(fixture, point, element, name, tier):
+    from gametool.features.campaign.deployment.deploy import _identify_roster_card
+    from gametool.features.campaign.runtime import CampaignRuntime
+
+    fixtures = Path(__file__).parent / "fixtures"
+    image = cv2.imread(str(fixtures / fixture))
+    assert image is not None
+    board = CampaignRuntime(fixtures.parents[1] / "assets").board
+
+    card = _identify_roster_card(image, point, board, element)
+
+    assert card is not None
+    assert (card.name, card.tier) == (name, tier)
+
+
+@pytest.mark.parametrize(
+    ("fixture", "point"),
+    [
+        ("campaign_14-50_cobbledon_roster.png", Point(232, 645)),
+        ("campaign_15-80_cobbledon_before_0094.jpg", Point(143, 645)),
+    ],
+)
+def test_rock_roster_rechecks_cached_dozy_when_card_is_cobbledon(tmp_path, fixture, point):
+    from gametool.features.campaign.card_cache import CampaignCardCache
+    from gametool.features.campaign.deployment.direct import _confirmed_roster_card
+    from gametool.features.campaign.runtime import CampaignRuntime
+
+    fixtures = Path(__file__).parent / "fixtures"
+    image = cv2.imread(str(fixtures / fixture))
+    assert image is not None
+    assets = fixtures.parents[1] / "assets"
+    runtime = CampaignRuntime(assets)
+    cache = CampaignCardCache(tmp_path, "account", assets)
+    cache.remember_available(image, point, runtime.catalog.find_name("Dozy")[0])
+    assert cache.match(image, point, "available", "rock") == ("dozy", 1)
+
+    card = _confirmed_roster_card(image, image, point, runtime.board, "rock", cache)
+
+    assert card is not None
+    assert (card.name, card.tier) == ("Cobbledon", 2)
+    assert cache.match(image, point, "available", "rock") is None
+
+
 def test_stage_29_5_confirms_zapup_as_zapooch_family_with_card_cache(tmp_path):
     from gametool.features.campaign.card_cache import CampaignCardCache
     from gametool.features.campaign.deployment.direct import _confirmed_roster_card
@@ -966,6 +1016,27 @@ def test_direct_deploy_uses_board_positions_before_full_arrangement(
     assert len(checked) == (0 if positions_verified else 1)
 
 
+def test_direct_deploy_honors_stop_during_final_arrangement(monkeypatch):
+    from gametool.features.campaign.deployment import direct
+
+    frame, lookup, source, controller, board, reader, _, _ = _single_pandaroot_game()
+    progress = []
+    monkeypatch.setattr(direct.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(InterruptedError):
+        direct.deploy_formation_direct(
+            frame,
+            lookup,
+            source,
+            controller,
+            board,
+            reader,
+            verify_board=True,
+            on_progress=progress.append,
+            should_stop=lambda: "Đang kiểm tra và chỉnh lại toàn bộ đội hình" in progress,
+        )
+
+
 @pytest.mark.parametrize("verified", (True, False))
 def test_direct_deploy_requires_full_board_verification_before_completion(monkeypatch, verified):
     from gametool.features.campaign.deployment import direct as campaign_direct_deploy
@@ -1383,6 +1454,59 @@ def test_direct_deploy_retries_unstable_recall_once(monkeypatch):
         ("tap", Point(505, 443)),
         ("tap", Point(505, 443)),
     ]
+
+
+def test_stage_30_49_retries_recall_when_original_team_returns(monkeypatch):
+    from gametool.features.campaign.deployment import direct
+    from gametool.features.campaign.runtime import CampaignRuntime
+
+    fixtures = Path(__file__).parent / "fixtures"
+    before, clearing, restored = (
+        Frame(cv2.imread(str(fixtures / f"campaign_30-49_{name}.jpg")), elapsed, index)
+        for index, (name, elapsed) in enumerate(
+            (
+                ("before_recall_0001", 0.0),
+                ("during_recall_0002", 0.188),
+                ("reverted_recall_0005", 0.688),
+            )
+        )
+    )
+    runtime = CampaignRuntime(fixtures.parents[1] / "assets")
+    _, lookup, *_ = _single_pandaroot_game()
+    now = [0.0]
+    taps = []
+
+    class Source:
+        def latest(self):
+            if not taps or now[0] < clearing.timestamp:
+                return before
+            return restored if now[0] >= restored.timestamp else clearing
+
+    class Controller:
+        def tap(self, point):
+            taps.append(point)
+
+        def drag(self, *_args):
+            pytest.fail("Cannot drag until recall is confirmed")
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(direct.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(direct.time, "sleep", sleep)
+
+    with pytest.raises(InterruptedError):
+        direct.deploy_formation_direct(
+            before,
+            lookup,
+            Source(),
+            Controller(),
+            runtime.board,
+            runtime.count,
+            should_stop=lambda: len(taps) >= 2 or now[0] > 7,
+        )
+
+    assert taps == [Point(505, 443), Point(505, 443)]
 
 
 def test_direct_deploy_stops_if_recalled_board_reappears_during_filter(monkeypatch):

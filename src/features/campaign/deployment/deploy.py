@@ -153,9 +153,9 @@ class CampaignCardFeatureMatcher:
         image: np.ndarray,
         point: Point,
         element: str,
-        color_best: tuple[float, TatariReference],
-        color_second: tuple[float, TatariReference | None],
-        color_scores: dict[str, float],
+        color_best: tuple[float, TatariReference] | None = None,
+        color_gap: float = 0.0,
+        color_scores: dict[str, float] | None = None,
     ) -> TatariReference | None:
         card = cv2.resize(
             image[point.y - 35 : point.y + 30, point.x - 35 : point.x + 35],
@@ -168,7 +168,7 @@ class CampaignCardFeatureMatcher:
         ranked: dict[str, tuple[int, TatariReference]] = {}
         geometric_candidates: list[tuple[int, TatariReference, np.ndarray, np.ndarray]] = []
         color_candidate: tuple[np.ndarray, np.ndarray] | None = None
-        color_leads = color_best[0] >= 0.4 and color_best[0] - color_second[0] >= 0.045
+        color_leads = color_best is not None and color_best[0] >= 0.4 and color_gap >= 0.045
         for tatari, descriptors, coordinates in self._templates(element):
             pairs = self.matcher.knnMatch(descriptors, card_descriptors, k=2)
             good = [first for first, second in pairs if first.distance < 0.75 * second.distance]
@@ -177,7 +177,7 @@ class CampaignCardFeatureMatcher:
                 source_points = coordinates[[match.queryIdx for match in good]]
                 card_points = card_coordinates[[match.trainIdx for match in good]]
                 geometric_candidates.append((count, tatari, source_points, card_points))
-            if color_leads and tatari == color_best[1] and count >= 5:
+            if color_leads and color_best is not None and tatari == color_best[1] and count >= 5:
                 possible = [
                     first for first, second in pairs if first.distance < 0.85 * second.distance
                 ]
@@ -193,6 +193,48 @@ class CampaignCardFeatureMatcher:
         ordered = sorted(ranked.values(), reverse=True, key=lambda item: item[0])
         best = ordered[0]
         second = ordered[1] if len(ordered) > 1 else (0, None)
+        # Repeated details can give an unrelated sprite many descriptor matches.
+        # Rank nondegenerate placements before letting raw counts or color win.
+        geometric_ranked: list[tuple[int, TatariReference]] = []
+        geometric_near_leader: list[tuple[int, TatariReference]] = []
+        for count, tatari, source_points, card_points in geometric_candidates:
+            transform, inliers = cv2.estimateAffinePartial2D(
+                source_points, card_points, method=cv2.RANSAC, ransacReprojThreshold=8
+            )
+            if transform is None or inliers is None:
+                continue
+            scale = float(np.hypot(transform[0, 0], transform[0, 1]))
+            if not 0.6 <= scale <= 2.5:
+                continue
+            locations = np.unique(card_points[inliers.ravel() != 0], axis=0)
+            support = int(inliers.sum())
+            if scale > 2.1:
+                # Zoomed portraits can be cropped by the card. Require
+                # consistent matches spread across the visible portrait, then
+                # rank distinct locations by the same minimum as other matches.
+                if support / count < 0.8:
+                    continue
+                coverage = np.ptp(locations, axis=0) / (card.shape[1], card.shape[0])
+                if np.any(coverage < 0.2):
+                    continue
+                support = len(locations)
+            geometric_ranked.append((len(locations), tatari))
+            if count >= best[0] - 4:
+                geometric_near_leader.append((support, tatari))
+        geometric_ranked.sort(reverse=True, key=lambda item: item[0])
+        if geometric_ranked:
+            support, tatari = geometric_ranked[0]
+            competitor = next(
+                (score for score, other in geometric_ranked if other.family != tatari.family),
+                0,
+            )
+            if support >= 10 and support - competitor >= 4:
+                return tatari
+
+        if color_best is None or color_scores is None:
+            return None
+        if color_best[0] >= 0.6 and color_gap >= 0.08:
+            return color_best[1]
         if best[0] >= 15 and best[0] - second[0] >= 6:
             return best[1]
         feature_color = color_scores.get(best[1].family, 0.0)
@@ -210,37 +252,13 @@ class CampaignCardFeatureMatcher:
             and color_leads
         ):
             return best[1]
-        # Similar blue sprites can tie on descriptor count. Require their
-        # matched details to agree on a single physical placement in the card.
-        geometric_ranked: list[tuple[int, TatariReference]] = []
-        for count, tatari, source_points, card_points in geometric_candidates:
-            if count < best[0] - 4:
-                continue
-            transform, inliers = cv2.estimateAffinePartial2D(
-                source_points, card_points, method=cv2.RANSAC, ransacReprojThreshold=8
-            )
-            if transform is None or inliers is None:
-                continue
-            scale = float(np.hypot(transform[0, 0], transform[0, 1]))
-            if not 0.6 <= scale <= 2.5:
-                continue
-            support = int(inliers.sum())
-            if scale > 2.1:
-                # Zoomed portraits can be cropped by the card. Require
-                # consistent matches spread across the visible portrait, then
-                # rank distinct locations by the same minimum as other matches.
-                if support / count < 0.8:
-                    continue
-                locations = np.unique(card_points[inliers.ravel() != 0], axis=0)
-                coverage = np.ptp(locations, axis=0) / (card.shape[1], card.shape[0])
-                if np.any(coverage < 0.2):
-                    continue
-                support = len(locations)
-            geometric_ranked.append((support, tatari))
-        geometric_ranked.sort(reverse=True, key=lambda item: item[0])
-        if geometric_ranked and geometric_ranked[0][0] >= 7:
-            if len(geometric_ranked) == 1 or geometric_ranked[0][0] - geometric_ranked[1][0] >= 4:
-                return geometric_ranked[0][1]
+        geometric_near_leader.sort(reverse=True, key=lambda item: item[0])
+        if geometric_near_leader and geometric_near_leader[0][0] >= 7:
+            if (
+                len(geometric_near_leader) == 1
+                or geometric_near_leader[0][0] - geometric_near_leader[1][0] >= 4
+            ):
+                return geometric_near_leader[0][1]
             return None
         if color_candidate is not None:
             # Costumes and stars can hide fine details. Admit weaker descriptor
@@ -257,6 +275,14 @@ class CampaignCardFeatureMatcher:
                     if np.all(coverage >= 0.2):
                         return color_best[1]
         return None
+
+
+def _roster_feature_matcher(board: CampaignBoardDetector) -> CampaignCardFeatureMatcher:
+    matcher = getattr(board, "_roster_feature_matcher", None)
+    if matcher is None:
+        matcher = CampaignCardFeatureMatcher(board)
+        board._roster_feature_matcher = matcher
+    return matcher
 
 
 def _identify_roster_card(
@@ -329,14 +355,14 @@ def _identify_roster_card(
     confident_color = best[0] >= 0.5 and best[0] - second[0] >= 0.08
     if partly_visible and not confident_color:
         return None
-    if confident_color and best[0] >= 0.6:
-        return best[1]
-    matcher = getattr(board, "_roster_feature_matcher", None)
-    if matcher is None:
-        matcher = CampaignCardFeatureMatcher(board)
-        board._roster_feature_matcher = matcher
+    matcher = _roster_feature_matcher(board)
     featured = matcher.match(
-        image, point, element, best, second, {family: score for family, (score, _) in ranked.items()}
+        image,
+        point,
+        element,
+        best,
+        best[0] - second[0],
+        {family: score for family, (score, _) in ranked.items()},
     )
     if featured is not None:
         return featured

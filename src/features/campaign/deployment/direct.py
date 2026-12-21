@@ -16,6 +16,7 @@ from gametool.features.campaign.deployment.deploy import (
     _card_is_deployed,
     _identify_roster_card,
     _new_slot,
+    _roster_feature_matcher,
     _scroll_roster,
     _visible_cards,
     _wait_for_roster,
@@ -31,7 +32,7 @@ from gametool.features.campaign.formations import FormationLookup
 from gametool.tatari_assets import TatariReference
 
 ROSTER_STABILITY_INTERVAL_S = 0.2
-RECALL_STABILITY_INTERVAL_S = 0.4
+RECALL_STABILITY_INTERVAL_S = 0.6
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,9 +146,13 @@ def _confirmed_roster_card(
         second_cached = card_cache.match(after, point, "available", element)
         if first_cached is not None and first_cached == second_cached:
             quick = _quick_cached_roster_agreement(after, point, board, element, first_cached)
-            if quick is not None:
-                return quick
-            observed = _identify_roster_card(after, point, board, element, None)
+            if quick is None:
+                observed = _identify_roster_card(after, point, board, element, None)
+            else:
+                geometric = _roster_feature_matcher(board).match(after, point, element)
+                if geometric is None or (geometric.family.casefold(), geometric.tier) == first_cached:
+                    return quick
+                observed = geometric
             if observed is None:
                 return None
             if (observed.family.casefold(), observed.tier) != first_cached:
@@ -1025,6 +1030,8 @@ def deploy_formation_direct(
             count_reader.read,
             should_stop=should_stop,
         )
+        if arrangement.reason == "stopped":
+            raise InterruptedError("Campaign deployment stopped")
         if not arrangement.verified:
             raise DirectDeploymentError(
                 f"Campaign board unverified: {arrangement.reason}",
