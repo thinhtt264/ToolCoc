@@ -85,3 +85,30 @@ def test_input_routes_by_frame_backend_and_revalidates_wgc_geometry():
     with pytest.raises(RallyObservationChanged):
         controller.tap(point)
     assert sent == [("adb", point), ("window", point)]
+
+
+def test_profile_back_uses_bound_adb_device_and_checks_window_before_input(monkeypatch):
+    from gametool.desktop.adapters import AdbClient, AdbFrameSource, AdbInput
+
+    commands = []
+    def execute(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr("gametool.desktop.adapters.subprocess.run", execute)
+    adb = AdbClient("adb", "test-device")
+    viewport = object()
+    source = SimpleNamespace(last_backend="wgc", window_valid=True, closed=False, viewport=viewport)
+    stop = Event()
+    controller = RallyWindowInput(
+        source, lambda: viewport, SimpleNamespace(), AdbInput(adb, AdbFrameSource(adb)), stop,
+    )
+    controller.back()
+    assert source.last_input_backend == "adb"
+    source.closed = True
+    with pytest.raises(RallyObservationChanged):
+        controller.back()
+    stop.set()
+    with pytest.raises(RallyObservationChanged):
+        controller.back()
+    assert commands == [["adb", "-s", "test-device", "shell", "input", "keyevent", "KEYCODE_BACK"]]

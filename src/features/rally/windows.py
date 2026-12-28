@@ -3,13 +3,13 @@ from threading import Event
 from gametool.core import InputController, Point
 from gametool.desktop.window_binding import PinnedViewport
 from gametool.desktop.windows import WgcSource
-from gametool.features.rally.runner import RallyObservationChanged
+from gametool.features.rally.runner import RallyInput, RallyObservationChanged
 
 
 class RallyWindowInput:
     def __init__(
         self, source: WgcSource, locator: PinnedViewport, window: InputController,
-        adb: InputController, stop: Event,
+        adb: RallyInput, stop: Event,
     ):
         self.source, self.locator = source, locator
         self.window, self.adb, self.stop = window, adb, stop
@@ -27,6 +27,11 @@ class RallyWindowInput:
 
     def tap(self, point: Point) -> None:
         self._active().tap(point)
+
+    def back(self) -> None:
+        self._active()
+        self.source.last_input_backend = "adb"
+        self.adb.back()
 
     def swipe(self, start: Point, end: Point, duration_ms: int) -> None:
         self._active().swipe(start, end, duration_ms)

@@ -9,7 +9,7 @@ import numpy as np
 from gametool.core import Frame, Point, Rect
 from gametool.vision.templates import TemplateMatcher
 
-RallyScreen = Literal["chat", "detail", "list", "map", "unknown"]
+RallyScreen = Literal["chat", "detail", "list", "map", "arena", "player_profile", "unknown"]
 RallyOutcome = Literal["joined", "unavailable", "still_available", "unknown"]
 RallyPopup = Literal["confirm", "map_tile"]
 RallyNavigation = Literal["back", "close_list", "open_chat"]
@@ -153,17 +153,48 @@ class RallyVision:
             rally / "pending_approval_label.png", (0.55, 0.65, 0.8, 0.9, 1.0, 1.1), 0.82
         )
         self.slots = RallySlotReader(rally)
+        self.arena_title = TemplateMatcher.from_file(
+            rally / "arena_title.png", (0.95, 1.0, 1.05), 0.82, roi=Rect(100, 0, 340, 95)
+        )
+        self.members = TemplateMatcher.from_file(
+            rally / "detail_members.png", (0.94, 1.0, 1.06), 0.78, roi=Rect(0, 400, 300, 240)
+        )
+        self.profile_visit = TemplateMatcher.from_file(
+            rally / "profile_visit.png", (0.9, 0.95, 1.0, 1.05, 1.1), 0.79
+        )
+        self.profile_more = TemplateMatcher.from_file(
+            rally / "profile_more.png", (0.9, 1.0, 1.1), 0.8
+        )
+        self.result_titles = (
+            TemplateMatcher.from_file(
+                rally / "rally_complete.png", (0.95, 1.0, 1.05), 0.76, roi=Rect(55, 25, 430, 230)
+            ),
+            TemplateMatcher.from_file(
+                rally / "rally_unavailable.png", (0.95, 1.0, 1.05), 0.8, roi=Rect(50, 180, 440, 310)
+            ),
+        )
 
     def chat_ready(self, frame: Frame) -> bool:
-        return self.send.match(frame.image) is not None
+        return self.screen(frame) == "chat"
 
     def screen(self, frame: Frame) -> RallyScreen:
-        if self.chat_ready(frame):
+        # Chat can remain fully visible behind a floating profile. Require the
+        # adjacent menu before authorizing Back, even if the card moved.
+        visits = self._green_buttons(frame.image, Rect(0, 350, 540, 610), self.profile_visit)
+        if visits:
+            for visit in visits:
+                menu = Rect(visit.center.x + 105, visit.center.y - 42, 110, 84)
+                if self.profile_more.match(menu.crop(frame.image)):
+                    return "player_profile"
+            return "unknown"
+        if self.send.match(frame.image):
             return "chat"
         if self.list_header.match(frame.image):
             return "list"
         if self.back.match(frame.image):
-            return "detail"
+            if self.arena_title.match(frame.image):
+                return "arena"
+            return "detail" if self.members.match(frame.image) else "unknown"
         if self.alliance.match(frame.image):
             return "map"
         return "unknown"
@@ -223,12 +254,23 @@ class RallyVision:
             close = self.map_tile_close.match(frame.image)
             return "map_tile", close.rect.center if close else None
         confirm = self.confirm_point(frame)
-        return ("confirm", confirm) if confirm is not None else None
+        if confirm is None:
+            return None
+        if any(title.match(frame.image) for title in self.result_titles):
+            return "confirm", confirm
+        return "confirm", None
 
     @staticmethod
     def _anchor(image: np.ndarray, bounds: Rect, screen: RallyScreen) -> bytes:
+        if screen == "detail":
+            # The title moves with the panel. Exclude the countdown and the
+            # member portraits, which can change while a join is pending.
+            title_area = Rect(80, 395, 350, 43).crop(image)
+            if title_area.size == 0:
+                return b""
+            return cv2.resize(cv2.cvtColor(title_area, cv2.COLOR_BGR2GRAY), (48, 10)).tobytes()
         # Chat/list labels have a stable title and thumbnail above the button.
-        offset = {"chat": 78, "list": 65, "detail": 195}.get(screen, 65)
+        offset = 78 if screen == "chat" else 65
         region = Rect(bounds.center.x - 71, bounds.y - offset, 142, 27).crop(image)
         if region.size == 0:
             return b""
@@ -258,6 +300,8 @@ class RallyVision:
         return tuple(targets)
 
     def result(self, frame: Frame, screen: RallyScreen, target: RallyTarget) -> RallyOutcome:
+        if not same_rally_anchor(target.anchor, self._anchor(frame.image, target.bounds, screen)):
+            return "unknown"
         if screen == "detail":
             candidates = self.joins(frame, screen)
             if len(candidates) > 1:
@@ -265,8 +309,6 @@ class RallyVision:
             candidate = candidates[0] if candidates else None
             status_area = Rect(84, 857, 450, 80)
         else:
-            if not same_rally_anchor(target.anchor, self._anchor(frame.image, target.bounds, screen)):
-                return "unknown"
             candidate = self.matching_join(frame, screen, target)
             status_area = Rect(target.point.x - 117, target.bounds.y - 16, 234, target.bounds.h + 32)
         if candidate is not None:
@@ -279,7 +321,9 @@ class RallyVision:
     def matching_join(self, frame: Frame, screen: RallyScreen, target: RallyTarget) -> RallyTarget | None:
         candidates = self.joins(frame, screen)
         if screen == "detail":
-            return candidates[0] if len(candidates) == 1 else None
+            if len(candidates) == 1 and same_rally_anchor(candidates[0].anchor, target.anchor):
+                return candidates[0]
+            return None
         return next((
             candidate for candidate in candidates
             if abs(candidate.point.x - target.point.x) < 12

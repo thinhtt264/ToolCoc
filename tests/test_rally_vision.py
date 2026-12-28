@@ -15,6 +15,37 @@ def captured(name: str) -> Frame:
     return Frame(FrameNormalizer().normalize(image), 0, 1)
 
 
+def emulator_photo(name: str) -> Frame:
+    photo = cv2.imread(str(ROOT / "tests/fixtures/rally" / f"{name}.jpg"))
+    # The three 598×1029 LDPlayer captures include a title bar and right toolbar.
+    image, _ = FrameNormalizer().normalize_with_viewport(photo, Rect(1, 40, 556, 989))
+    return Frame(image, 0, 1)
+
+
+def test_lost_city_map_can_reopen_chat_after_leaving_arena():
+    vision = RallyVision(ROOT / "assets")
+    frame = emulator_photo("lost_city_map")
+    assert vision.screen(frame) == "map"
+    assert vision.popup(frame) is None
+    button = vision.nav_point(frame, "open_chat")
+    assert button is not None and 475 <= button.x <= 525 and 730 <= button.y <= 770
+
+
+def test_arena_recovery_identifies_arena_and_targets_only_back():
+    vision = RallyVision(ROOT / "assets")
+    frame = emulator_photo("arena")
+    assert vision.screen(frame) == "arena"
+    back = vision.nav_point(frame, "back")
+    assert back is not None and 20 <= back.x <= 70 and 880 <= back.y <= 940
+
+
+def test_player_profile_blocks_chat_even_while_send_is_visible():
+    vision = RallyVision(ROOT / "assets")
+    frame = emulator_photo("chat_player_profile")
+    assert not vision.chat_ready(frame)
+    assert vision.screen(frame) == "player_profile"
+
+
 def test_map_requires_alliance_label_and_targets_the_chat_button():
     vision = RallyVision(ROOT / "assets")
     frame = captured("map")
@@ -66,7 +97,9 @@ def test_detail_requires_positive_join_status():
     vision = RallyVision(ROOT / "assets")
     frame = captured("detail_pending_approval")
     assert vision.screen(frame) == "detail"
-    prior = RallyTarget(Rect(242, 875, 90, 34), b"prior detail")
+    bounds = Rect(242, 875, 90, 34)
+    prior = RallyTarget(bounds, vision._anchor(frame.image, bounds, "detail"))
+    assert vision.result(frame, "detail", RallyTarget(bounds, b"another rally")) == "unknown"
     assert vision.result(frame, "detail", prior) == "joined"
 
     button = cv2.imread(str(ROOT / "assets/common/btn_join.png"))
@@ -138,3 +171,42 @@ def test_map_close_icon_without_achievement_label_does_not_trigger_popup():
     frame = captured("sand_maze_map")
     assert vision.nav_point(frame, "close_list") is not None
     assert vision.popup(frame) is None
+
+
+def test_arena_and_profile_recovery_require_independent_landmarks():
+    vision = RallyVision(ROOT / "assets")
+    arena = emulator_photo("arena")
+    arena.image[:90] = 0
+    assert vision.screen(arena) == "unknown"
+    profile = emulator_photo("chat_player_profile")
+    profile.image[845:950, 340:425] = 0
+    assert vision.screen(profile) != "player_profile"
+    assert not vision.chat_ready(profile)
+
+
+def test_profile_can_move_with_chat_and_must_not_be_treated_as_a_rally():
+    vision = RallyVision(ROOT / "assets")
+    frame = emulator_photo("chat_player_profile")
+    frame.image[225:735, 60:430] = frame.image[435:945, 60:430].copy()
+    frame.image[735:945, 60:430] = 0
+    assert vision.screen(frame) == "player_profile"
+    assert not vision.chat_ready(frame)
+
+
+def test_unrelated_confirm_blocks_input_without_authorizing_a_tap():
+    vision = RallyVision(ROOT / "assets")
+    frame = captured("attack_unavailable")
+    frame.image[250:370] = 0
+    assert vision.confirm_point(frame) is not None
+    assert vision.popup(frame) == ("confirm", None)
+
+
+def test_detail_result_is_not_credited_after_title_changes():
+    vision = RallyVision(ROOT / "assets")
+    frame = captured("detail_pending_approval")
+    bounds = Rect(242, 875, 90, 34)
+    target = RallyTarget(bounds, vision._anchor(frame.image, bounds, "detail"))
+    frame.image[446:480, 215:325] = 0  # countdown changes independently
+    assert vision.result(frame, "detail", target) == "joined"
+    frame.image[395:438, 80:430] = 0
+    assert vision.result(frame, "detail", target) == "unknown"

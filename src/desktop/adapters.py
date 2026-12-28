@@ -72,6 +72,9 @@ class AdbClient:
     def tap(self, x: int, y: int) -> None:
         self._run(["shell", "input", "tap", str(x), str(y)])
 
+    def back(self) -> None:
+        self._run(["shell", "input", "keyevent", "KEYCODE_BACK"])
+
     def replace_text(self, x: int, y: int, value: str) -> None:
         if not value or not value.isascii() or not value.isdigit() or len(value) > 32:
             raise ValueError("UID must contain 1-32 ASCII digits")
@@ -131,6 +134,9 @@ class AdbFrameSource:
 
 
 class AdbInput:
+    def back(self) -> None:
+        self.adb.back()
+
     def __init__(
         self, adb: AdbClient, source: AdbFrameSource, zoom_out: Callable[[], None] | None = None
     ):

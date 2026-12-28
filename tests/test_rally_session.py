@@ -37,7 +37,7 @@ def test_worker_replays_rally_popup_after_wgc_timeout_and_adb_offline(monkeypatc
             return CompletedProcess(command, 0, b"device", b"")
         if args[:2] == ["exec-out", "screencap"]:
             capture_count = adb_commands.count(args)
-            assert capture_count <= 4, "Popup was not confirmed"
+            assert capture_count <= 7, "Popup was not confirmed"
             if capture_count == 1:
                 return CompletedProcess(command, 1, b"", b"error: device offline")
             return CompletedProcess(command, 0, popup, b"")
@@ -84,6 +84,9 @@ def test_worker_replays_rally_popup_after_wgc_timeout_and_adb_offline(monkeypatc
         x, y = taps[0]
         assert 265 <= x <= 290 and 805 <= y <= 850
         assert events[3]["capture_backend"] == events[3]["input_backend"] == "adb"
+        assert events[3]["input"]["point"] == [269, 802]
+        assert events[3]["input"]["frame_index"] == events[3]["frame_index"]
+        assert events[3]["input"]["age_ms"] >= 0
         assert [event["event"] for event in published] == [
             "device", "rally_update", "rally_update", "worker_done",
         ]
@@ -136,3 +139,32 @@ def test_worker_restarts_failed_sessions_with_shared_progress(monkeypatch, tmp_p
         assert retries == [1, 1, 2]
     assert [event["event"] for event in published].count("worker_done") == 1
     assert published[-1] == {"event": "worker_done"}
+
+
+def test_pause_does_not_restart_the_same_recovery(monkeypatch, tmp_path):
+    published = []
+    attempts = []
+    viewport = Viewport(2, "", 0, 0, 557, 988)
+    class StalledRunner:
+        def __init__(self, *args, **kwargs):
+            self.emit = kwargs["emit"]
+
+        def run(self):
+            attempts.append(1)
+            self.emit(rally_runner.RallyEvent("paused", "Recovery timed out", 0, None))
+
+    monkeypatch.setattr(session, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(session, "resource_root", lambda: ROOT)
+    monkeypatch.setattr(session, "discover_ldplayer", lambda: (Path("adb"), "test-device", "LDPlayer"))
+    monkeypatch.setattr(session, "find_ldplayer_windows", lambda: [SimpleNamespace(hwnd=1)])
+    monkeypatch.setattr(session, "locate_viewport", lambda **_: viewport)
+    monkeypatch.setattr(session, "WgcSource", lambda *args, **kwargs: SimpleNamespace(
+        start=lambda: None, stop=lambda: None, last_backend="wgc", last_capture_reason=None,
+        index=1, last_frame_at=monotonic(), window_valid=True, closed=False, error=None,
+        last_input_backend="window",
+    ))
+    monkeypatch.setattr(session, "SESSION_RETRY_DELAY_MS", 0)
+    monkeypatch.setattr(session, "RallyRunner", StalledRunner)
+    session.run_session_worker(SimpleNamespace(stop_event=Event()), published.append)
+    assert any(event.get("kind") == "paused" for event in published)
+    assert len(attempts) == 1

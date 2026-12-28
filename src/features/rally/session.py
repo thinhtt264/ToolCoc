@@ -43,6 +43,8 @@ def run_session_worker(
     stop = control.stop_event
     if progress is None:
         progress = RallyProgress()
+    # Only an explicit Start creates a new recovery budget.
+    progress.recovery = None
     retries = 0
     try:
         while not stop.is_set():
@@ -78,7 +80,6 @@ def _run_session(
     trace = CaptureTrace(output, max_frames=3)
     source: WgcSource | None = None
     vision: RallyVision | None = None
-    pause_reason: str | None = None
 
     def log_context() -> dict[str, Any]:
         context: dict[str, Any] = {"at": datetime.now().astimezone().isoformat(), "run_id": run_id}
@@ -121,9 +122,8 @@ def _run_session(
             return {"trace_error": str(error)}
 
     def emit(event: RallyEvent) -> None:
-        nonlocal pause_reason
         assert source is not None
-        payload = {
+        payload: dict[str, Any] = {
             "event": "rally_update",
             "kind": event.kind,
             "message": event.message,
@@ -131,10 +131,10 @@ def _run_session(
             "last_join_at": event.last_join_at.isoformat() if event.last_join_at else None,
             "capture_backend": source.last_backend,
         }
+        if event.input is not None:
+            payload["input"] = event.input
         trace.add_event(payload)
         evidence = {}
-        if event.kind == "paused":
-            pause_reason = event.message
         if event.kind in ("paused", "join_failed", "unconfirmed"):
             evidence = failure_trace(event.message)
         write_log_event(output, {**payload, **log_context(), **evidence})
@@ -179,4 +179,5 @@ def _run_session(
             output, {**payload, **details}, error,
         )
         return str(error)
-    return pause_reason
+    # A deliberate pause must not replay input by launching another runner.
+    return None

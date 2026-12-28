@@ -278,10 +278,29 @@ và các giới hạn an toàn trong flow. Log và ảnh khi tạm dừng lưu t
 `%APPDATA%\GameTool\output`.
 Mỗi module lưu sự kiện thường trong `events.jsonl`, còn lỗi, tạm dừng và các lần thử lại
 trong `errors.jsonl`. Thư mục GUI
-của các module đang hiển thị lần lượt là `output`, `fishing/output` và `campaign/output`
+của các module đang hiển thị lần lượt là `output`, `fishing/output`, `campaign/output` và `rally/output`
 dưới thư mục dữ liệu GameTool. Nút chung
 **Mở thư mục log** mở thư mục tương ứng với tab đang chọn. Các script terminal dùng
 thư mục `output/` trong source như chỉ định bởi lệnh chạy.
+
+### Săn vàng · Auto Join Tổng Tấn Công
+
+Mở bản đồ hoặc chat Liên Minh trước khi bấm **Start**. Bot chờ màn hình và thẻ ổn định
+ít nhất 250 ms, riêng nút **Tham gia** trong chi tiết và danh sách cần 350 ms. Các mốc
+này dựa trên ảnh và chưa xác nhận được thời điểm game thực sự cho phép chạm.
+
+Sau một lần gửi, bot đợi tối đa 6 giây trong luồng Join để tìm **Đã tham gia** hoặc
+**Chờ chấp thuận**. Nếu nút vẫn xanh, bot ghi nhận kết quả chưa rõ và tiếp tục khi
+đã về màn hình an toàn. Dấu nhận dạng của thẻ đã gửi được giữ 5 phút trong ứng dụng,
+kể cả khi worker chạy lại. Các thẻ có hình ảnh giống nhau có thể bị bỏ qua trong khoảng này.
+
+Khi nhận diện Đấu trường, bot bấm **Quay lại** một lần. Với hồ sơ nổi trong chat,
+bot gửi một lần Back qua ADB. Bot chờ thấy bản đồ hoặc chat ổn định rồi mới tiếp tục.
+Nếu sau 8 giây vẫn kẹt, bot tạm dừng. Đưa game về bản đồ hoặc chat rồi bấm **Start**.
+
+Khi kiểm tra một lần bấm nhầm, mở `rally/output/events.jsonl` và tìm sự kiện gần thời
+điểm xảy ra lỗi. Trường `input` ghi số thứ tự ảnh, tuổi ảnh lúc gửi, thời gian gửi
+và tọa độ chuẩn hóa nếu có. Xem thêm `trace` của lần tạm dừng hoặc lượt chưa xác nhận.
 
 Để tự gửi lỗi lên PostHog EU Cloud, điền `POSTHOG_PROJECT_TOKEN` vào `.env` ở thư mục
 dự án khi chạy từ source, hoặc `%APPDATA%\GameTool\.env` khi chạy bản Windows.
