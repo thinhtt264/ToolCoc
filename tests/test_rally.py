@@ -906,3 +906,81 @@ def test_actual_list_confirmation_survives_worker_restart():
         restarted.now = elapsed
         restarted.runner.step(Frame(before, elapsed, index + 1))
     assert restarted.runner.entered and not restarted.taps
+
+
+@pytest.mark.parametrize(
+    ("destination", "expected"),
+    [("detail_after_popup", Point(309, 905)), ("map_after_popup", Point(500, 749))],
+)
+def test_wgc_same_tick_frames_allow_popup_to_clear_and_navigation_to_finish(destination, expected):
+    from pathlib import Path
+
+    import cv2
+
+    root = Path(__file__).resolve().parents[1]
+    image = cv2.imread(str(root / "tests/fixtures/rally" / f"{destination}.png"))
+    h = Harness()
+    h.runner.source.last_backend = "wgc"
+    if destination == "detail_after_popup":
+        h.targets = (target(706, 30),)
+        h.frame(0, "chat")
+        h.frame(0.3)
+    else:
+        open_rally(h, target(300, 30), "detail", target(875, 70))
+        h.outcome = "joined"
+        h.frame(1)
+        h.frame(1.4)
+    h.confirm = Point(269, 802)
+    h.frame(2, "unknown")
+    h.frame(2.3)
+    assert h.taps[-1][1] == h.confirm
+    taps_before_clear = len(h.taps)
+    h.runner.vision = RallyVision(root / "assets")
+    # Repeat the 15 ms / 0 ms spacing seen at WGC indices 22426..22428.
+    # Separate ticks must still span both the popup and target settle times.
+    for i in range(90):
+        h.now = 2.4 + (i // 3 * 31 + (0, 15, 15)[i % 3]) / 1000
+        h.runner.step(Frame(image, h.now, 22426 + i))
+        if h.now < 2.9:
+            assert len(h.taps) == taps_before_clear
+        if len(h.taps) > taps_before_clear:
+            break
+    assert [point for _, point in h.taps[taps_before_clear:]] == [expected]
+
+
+def test_same_tick_does_not_count_as_second_confirmation_or_break_continuity():
+    h = Harness()
+    open_rally(h, target(300, 30), "detail", target(875, 70))
+    h.outcome = "joined"
+    h.frame(1)
+    h.frame(1.01, captured_at=1)
+    assert h.runner.progress.joined == 0
+    h.frame(1.02)
+    assert h.runner.progress.joined == 1
+
+
+def test_same_tick_frame_cannot_authorize_input():
+    h = Harness()
+    h.now = 1
+    image = np.empty((0, 0, 3))
+    first, duplicate = Frame(image, 1, 1), Frame(image, 1, 2)
+    guard = h.runner.frames
+    assert guard.observe(first)
+    assert not guard.observe(duplicate)
+    assert not guard.can_send(duplicate)
+    assert not guard.can_send(first)
+
+
+@pytest.mark.parametrize("cause", ["backend", "older", "stale"])
+def test_discontinuous_capture_still_invalidates_settled_card(cause):
+    h = Harness()
+    h.runner.source.last_backend = "wgc"
+    h.targets = (target(500, 120),)
+    h.frame(1, "chat")
+    if cause == "backend":
+        h.runner.source.last_backend = "adb"
+    h.frame(1.5 if cause == "stale" else 1.1, captured_at=0.95 if cause == "older" else 1)
+    h.frame(1.6)
+    assert not h.taps
+    h.frame(1.9)
+    assert h.taps == [(1.9, h.targets[0].point)]

@@ -17,6 +17,7 @@ class FrameGuard:
         self.adb_max_age_s = adb_max_age_s
         self.max_gap_s = max_gap_s
         self.last_index = -1
+        self._accepted_index = -1
         self.last_capture = float("-inf")
         self.sent_at = float("-inf")
         self.backend: str | None = None
@@ -33,9 +34,18 @@ class FrameGuard:
         if backend != self.backend or frame.timestamp - self.last_capture > self.max_gap_s:
             self.invalidate()
         self.backend = backend
-        if frame.timestamp <= max(self.sent_at, self.last_capture) or not self._recent(frame):
+        if (
+            frame.timestamp <= self.sent_at
+            or frame.timestamp < self.last_capture
+            or not self._recent(frame)
+        ):
             self.invalidate()
             return False
+        # WGC can deliver multiple indices in one Windows clock tick. A tie
+        # provides no additional evidence, but doesn't interrupt a stable view.
+        if frame.timestamp == self.last_capture:
+            return False
+        self._accepted_index = frame.index
         self.last_capture = frame.timestamp
         return True
 
@@ -43,7 +53,8 @@ class FrameGuard:
         # Recheck after recognition. In particular, a backend switch invalidates
         # coordinates even if the old screenshot still meets the age limit.
         return (
-            frame.index == self.last_index and frame.timestamp == self.last_capture
+            frame.index == self.last_index == self._accepted_index
+            and frame.timestamp == self.last_capture
             and frame.timestamp > self.sent_at and self._recent(frame)
             and self.backend == getattr(self.source, "last_backend", None)
         )
