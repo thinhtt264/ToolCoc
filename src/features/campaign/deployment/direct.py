@@ -28,6 +28,7 @@ from gametool.features.campaign.deployment.recall import (
     CampaignBoardGrid,
     CampaignDeploymentCountReader,
     _drag_destination,
+    _has_intermediate_board_rows,
     campaign_board_grid,
     confirm_recall_count,
 )
@@ -67,8 +68,8 @@ class DragTiming:
         if self.backend == "wgc":
             if self.recovery:
                 return 150 if self.quick_retry else 900
-            # A successful paced drag does not prove that unpaced moves work.
-            return 150 if self.wgc_misses else 0
+            # Space out PostMessage moves from the first card, including after recall.
+            return 150
         return 900 - 100 * min(3, self.successes // 2)
 
     @property
@@ -1031,7 +1032,28 @@ def deploy_formation_direct(
                 offset_order = (0, 1, 2)
                 for drag_number in range(3):
                     before = current
-                    grid = campaign_board_grid(before.image) if count else CampaignBoardGrid(False)
+                    if (
+                        getattr(source, "last_backend", "unknown") == "wgc"
+                        and before.timestamp
+                        and time.monotonic() - before.timestamp > 0.15
+                    ):
+                        refreshed = source.latest()
+                        if (
+                            refreshed is None
+                            or not _fresh(refreshed, before)
+                            or time.monotonic() - refreshed.timestamp > 0.15
+                            or not _same_card(before.image, refreshed.image, point)
+                        ):
+                            measure("rescan", reason="drag_frame_changed")
+                            seen_cards.clear()
+                            rescan = True
+                            break
+                        before = current = refreshed
+                    grid = (
+                        campaign_board_grid(before.image)
+                        if count
+                        else CampaignBoardGrid(False, _has_intermediate_board_rows(before.image))
+                    )
                     if drag_number == 0 and count:
                         offset_order = offsets.order(grid)
                     offset = offset_order[drag_number]
@@ -1080,6 +1102,8 @@ def deploy_formation_direct(
                         duration_ms=timing.duration_ms,
                         hold_ms=hold_ms,
                         offset=offset,
+                        start=[point.x, point.y],
+                        end=[attempt_destination.x, attempt_destination.y],
                         family=family,
                         slot=[placement.row, placement.column],
                         attempt=drag_number + 1,

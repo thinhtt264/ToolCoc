@@ -212,12 +212,12 @@ def test_wgc_keeps_pickup_time_and_adb_only_speeds_up_after_verified_drags():
     timing = DragTiming()
     timing.select("wgc")
     for _ in range(15):
-        assert timing.duration_ms == 0
+        assert timing.duration_ms == 150
         assert timing.hold_ms == 160
         timing.feedback(True, 0.2)
     assert timing.hold_ms == 160
     timing.feedback(False, 0.1)
-    assert timing.duration_ms == 0
+    assert timing.duration_ms == 150
     assert timing.hold_ms == 160
     for _ in range(8):
         timing.feedback(True, 0.2)
@@ -272,7 +272,7 @@ def test_fast_drag_miss_uses_safe_retry_and_paced_movement():
 def test_stage_64_20_does_not_repeat_missed_timing_every_third_card():
     timing = DragTiming()
     timing.select("wgc")
-    assert (timing.hold_ms, timing.duration_ms) == (160, 0)
+    assert (timing.hold_ms, timing.duration_ms) == (160, 150)
     for hold in (160, 180, 200, 200):
         timing.feedback(False, 1.8, missed=True)
         assert (timing.hold_ms, timing.duration_ms) == (200, 900)

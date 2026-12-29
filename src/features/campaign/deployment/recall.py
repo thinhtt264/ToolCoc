@@ -72,7 +72,7 @@ def preload_drag_targets() -> None:
             for column in range(1, 6):
                 for attempt in range(3):
                     _drag_destination(grid, row, column, 1, attempt)
-                    if grid == CampaignBoardGrid(False):
+                    if not grid.compact:
                         _drag_destination(grid, row, column, 0, attempt)
 
 
@@ -82,11 +82,14 @@ def _drag_destination(
     return _drop_point(grid, row, column, bool(count), attempt)
 
 
-@lru_cache(maxsize=300)
+@lru_cache(maxsize=375)
 def _drop_point(
     grid: CampaignBoardGrid, row: int, column: int, count: bool, attempt: int
 ) -> Point:
     intermediate = CampaignBoardGrid(False, True)
+    if not count and grid.intermediate:
+        center = grid.center(row, column)
+        return Point(center.x, center.y + (0, -8, 8)[attempt])
     if count and not grid.compact:
         center = intermediate.center(row, column)
         return Point(center.x, center.y + (0, -16, 16)[attempt])
@@ -95,8 +98,7 @@ def _drop_point(
     intermediate_center = intermediate.center(row, column)
     x = (center.x + intermediate_center.x) // 2
     y = (center.y + intermediate_center.y) // 2
-    # The first drag has no badge to identify the camera layout. Keep the
-    # release and its retries inside the same cell across plausible layouts.
+    # Without reliable floor lines, stay inside the overlapping layouts.
     grids = (grid, intermediate) if count else (grid, intermediate, CampaignBoardGrid(True))
     for options in (grids, (grid, intermediate)):
         cells = [
@@ -107,8 +109,13 @@ def _drop_point(
         right = min(cell.x + (second.x - first.x) // 2 for cell, second, first in cells) - 3
         top = max(cell.y - (second.y - first.y) // 2 for cell, second, first in cells) + 3
         bottom = min(cell.y + (second.y - first.y) // 2 for cell, second, first in cells) - 3
+        if not count:
+            # The dashed drop tiles start lower than the sprite-based hit boxes.
+            tile_top = 253 + 54 * (row - 1)
+            top = max(top, tile_top + 3)
+            bottom = min(bottom, tile_top + 51)
         if left <= right and top <= bottom:
-            if not top <= y <= bottom:
+            if not top <= y <= bottom or (not count and min(y - top, bottom - y) < 4):
                 y = (top + bottom) // 2
             return Point(
                 min(max(x, left), right),

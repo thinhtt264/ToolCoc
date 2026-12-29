@@ -696,7 +696,7 @@ def test_verified_drag_uses_fresh_frames_without_reidentifying_card(monkeypatch)
     source.latest = lambda: replace(original_latest(), timestamp=time.monotonic())
 
     def drag(start, end, duration_ms, *, hold_ms):
-        assert (duration_ms, hold_ms) == (0, 160)
+        assert (duration_ms, hold_ms) == (150, 160)
         waits.clear()
         original_drag(start, end, duration_ms)
 
@@ -710,6 +710,58 @@ def test_verified_drag_uses_fresh_frames_without_reidentifying_card(monkeypatch)
     assert count[0] == 1
     assert [a[0] for a in actions].count("drag") == 1
     assert not waits
+
+
+@pytest.mark.parametrize("change", ["count", "card", "stale", "unchanged"])
+def test_slow_recognition_rechecks_new_frame_before_drag(monkeypatch, change):
+    import time
+
+    from gametool.features.campaign.deployment import direct
+
+    frame, lookup, source, controller, board, reader, count, actions = _single_pandaroot_game()
+    latest, drag = source.latest, controller.drag
+    ready = False
+    scans = 0
+    refreshed = False
+
+    def progress(message):
+        nonlocal ready, scans
+        if message.startswith("Đang kéo "):
+            ready = True
+            scans += 1
+
+    def refresh():
+        nonlocal refreshed
+        current = latest()
+        if ready and not refreshed:
+            refreshed = True
+            if change == "count":
+                count[0] = 1
+            if change == "card":
+                current = replace(current, image=current.image.copy())
+                current.image[620:670, 251:301] = 0
+            if change == "stale":
+                return replace(current, timestamp=time.monotonic() - 0.5)
+        return replace(current, timestamp=time.monotonic() - (0 if ready else 0.36))
+
+    def checked_drag(start, end, duration_ms, *, hold_ms):
+        assert refreshed and change != "count"
+        assert scans == (2 if change in ("card", "stale") else 1)
+        drag(start, end, duration_ms)
+
+    source.latest = refresh
+    source.last_backend = "wgc"
+    controller.drag = checked_drag
+    monkeypatch.setattr(direct, "RECALL_STABILITY_INTERVAL_S", 0)
+    args = frame, lookup, source, controller, board, reader
+    if change == "count":
+        with pytest.raises(direct.DirectDeploymentError, match="count changed"):
+            direct.deploy_formation_direct(*args, on_progress=progress)
+        assert not any(a[0] == "drag" for a in actions)
+    else:
+        outcome = direct.deploy_formation_direct(*args, on_progress=progress)
+        assert outcome.deployed == ("Pandaroot",)
+        assert [a[0] for a in actions].count("drag") == 1
 
 
 def test_direct_deploy_recovers_changed_filter_without_recalling_first_card(monkeypatch):
@@ -1385,6 +1437,47 @@ def test_direct_deploy_redirects_mislabeled_card_and_keeps_original_family(
     assert count[0] == 2
 
 
+def test_first_drag_uses_visible_floor_before_any_badges(monkeypatch):
+    from gametool.features.campaign.deployment import direct
+    from gametool.features.campaign.deployment.recall import campaign_board_grid
+
+    fixtures = Path(__file__).parent / "fixtures"
+    empty = cv2.imread(str(fixtures / "campaign_64-20_lightning_selected.png"))
+    deployed = cv2.imread(str(fixtures / "campaign_64-21_deployed.png"))
+    assert campaign_board_grid(deployed).center(1, 3) == Point(268, 270)
+    frame, lookup, source, controller, board, reader, count, actions = _single_pandaroot_game()
+    rows = [list(row) for row in lookup.formation.board]
+    rows[0][2], rows[2][1] = rows[2][1], None
+    lookup = replace(lookup, formation=replace(lookup.formation, board=tuple(map(tuple, rows))))
+    latest = source.latest
+
+    def empty_floor():
+        current = latest()
+        if not count[0]:
+            current.image[220:530, 115:420] = empty[220:530, 115:420]
+        return current
+
+    source.latest = empty_floor
+    monkeypatch.setattr(direct, "RECALL_STABILITY_INTERVAL_S", 0)
+    direct.deploy_formation_direct(frame, lookup, source, controller, board, reader)
+    assert [a[2] for a in actions if a[0] == "drag"] == [Point(268, 270)]
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_empty_board_release_and_retries_stay_in_drag_preview(visible):
+    from gametool.features.campaign.deployment.recall import CampaignBoardGrid, _drag_destination
+
+    # Dashed tile boundaries in campaign_33-69_sonarbat_drag.jpg.
+    grid = CampaignBoardGrid(False, visible)
+    for row, top in enumerate((253, 307, 361, 415, 469), 1):
+        for column, left in enumerate((135, 189, 243, 297, 351), 1):
+            points = [_drag_destination(grid, row, column, 0, i) for i in range(3)]
+            assert len(set(points)) == 3
+            for point in points:
+                assert left + 3 <= point.x <= left + 51
+                assert top + 3 <= point.y <= top + 51
+
+
 def test_empty_board_sonarbat_retries_stay_inside_row_three():
     from gametool.features.campaign.deployment.direct import _drag_destination
     from gametool.features.campaign.deployment.recall import CampaignBoardGrid
@@ -1428,7 +1521,7 @@ def test_direct_deploy_uses_safe_row_one_target_on_empty_board():
     deploy_formation_direct(frame, lookup, source, controller, board, reader)
 
     assert any(
-        action[0] == "drag" and action[1:3] == (Point(276, 645), Point(212, 257))
+        action[0] == "drag" and action[1:3] == (Point(276, 645), Point(212, 263))
         for action in actions
     )
 
