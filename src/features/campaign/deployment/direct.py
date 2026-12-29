@@ -47,14 +47,22 @@ class DirectDeploymentOutcome:
 class DragTiming:
     backend: str = ""
     successes: int = 0
+    fastest_step: int = 5
 
     def select(self, backend: str) -> None:
         if self.backend != backend:
             self.backend = backend
             self.successes = 0
+            self.fastest_step = 5
+
+    @property
+    def step(self) -> int:
+        return min(self.fastest_step, self.successes // 2)
 
     @property
     def duration_ms(self) -> int:
+        if self.backend == "wgc":
+            return (900, 600, 400, 250, 150, 100)[self.step]
         return 900 - 100 * min(3, self.successes // 2)
 
     @property
@@ -62,7 +70,13 @@ class DragTiming:
         return ROSTER_STABILITY_INTERVAL_S if self.successes < 2 else 0.12
 
     def feedback(self, verified: bool, latency: float) -> None:
-        self.successes = self.successes + 1 if verified and latency < 0.45 else 0
+        if verified and latency < 0.45:
+            self.successes += 1
+            return
+        if self.backend == "wgc" and not verified:
+            # Avoid repeating a failed speed on the remaining cards of this deployment.
+            self.fastest_step = max(0, self.step - 1)
+        self.successes = 0
 
 
 def _fresh(frame: Frame | None, previous: Frame) -> bool:
@@ -756,7 +770,7 @@ def deploy_formation_direct(
                         measure("rescan", reason="stale")
                         seen_cards.clear()
                         rescan = True
-                        timing.feedback(False, 0)
+                        timing.successes = 0
                         break
                     fresh_portrait = cv2.resize(
                         fresh.image[point.y - 25 : point.y + 25, point.x - 25 : point.x + 25],
@@ -772,7 +786,7 @@ def deploy_formation_direct(
                         or float(np.mean(cv2.absdiff(portrait, fresh_portrait))) >= 12
                     ):
                         current = fresh
-                        timing.feedback(False, 0)
+                        timing.successes = 0
                         seen_cards.clear()
                         rescan = True
                         break
@@ -830,7 +844,7 @@ def deploy_formation_direct(
                     if age > 1.5:
                         seen_cards.clear()
                         rescan = True
-                        timing.feedback(False, 0)
+                        timing.successes = 0
                         break
                     started = time.perf_counter()
                     drag(point, attempt_destination, timing.duration_ms)

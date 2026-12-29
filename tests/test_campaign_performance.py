@@ -82,14 +82,20 @@ def test_limited_variants_and_conflicts_survive_restart(tmp_path, runtime):
 def test_timing_only_speeds_up_after_fast_verified_drags():
     timing = DragTiming()
     timing.select("wgc")
-    assert timing.duration_ms == 900
-    for _ in range(9):
+    for duration in (900, 900, 600, 600, 400, 400, 250, 250, 150, 150, 100, 100):
+        assert timing.duration_ms == duration
         timing.feedback(True, 0.2)
-    assert timing.duration_ms == 600
+    assert timing.duration_ms == 100
+    timing.feedback(False, 0.1)
+    assert timing.duration_ms == 900
+    for _ in range(12):
+        timing.feedback(True, 0.2)
+    assert timing.duration_ms == 150
     timing.select("adb")
     assert timing.duration_ms == 900
-    for _ in range(2):
+    for _ in range(12):
         timing.feedback(True, 0.2)
+    assert timing.duration_ms == 600
     timing.feedback(True, 0.7)
     assert timing.duration_ms == 900
     timing.feedback(True, 0.2)

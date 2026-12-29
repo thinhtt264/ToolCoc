@@ -45,7 +45,9 @@ Mẫu đã học chỉ gợi ý danh tính. Tool đối chiếu ảnh độc l�
 
 Chỉ mục SIFT và FLANN chạy trên CPU, tạo khi cần và dùng lại trong runtime. Thử ảnh chuẩn hóa trước, sau đó thử vùng chân dung từ khung gốc lớn khi cần. Không tăng độ phân giải thiết bị. Có thể bổ sung tối đa 4 PNG chân dung đáng tin cậy cho từng dạng ở `assets/campaign/apk/<versionCode>/<tên file catalog bỏ .png>/`. Chỉ đọc thư mục đúng build. Không kèm dữ liệu xuất của build 4437.
 
-Sau mỗi hai lượt kéo được xác minh nhanh, thời gian di chuyển giảm từng bước từ 900 ms tới 600 ms. PostMessage giữ thẻ từ 140 đến 200 ms. Đổi backend, phản hồi chậm hoặc xác minh thất bại đưa nhịp về mức an toàn. Trước lần kéo lại, tool phải đọc được bộ đếm chưa tăng trên ảnh mới và tìm lại thẻ còn kéo được.
+Khi WGC cấp ảnh và PostMessage gửi thao tác, thời gian di chuyển lần lượt là 900, 600, 400, 250, 150 và 100 ms. Mỗi bước cần hai lượt liên tiếp đúng family, đúng ô ngay lần đầu và bộ đếm tăng trong dưới 450 ms. PostMessage giữ thẻ 200 ms ở bước đầu và 140 ms ở các bước sau. ADB giảm từ 900 xuống 600 ms theo bước 100 ms.
+
+Đổi backend hoặc phản hồi chậm đưa nhịp về 900 ms. Nếu một lần kéo PostMessage thất bại, tool quay về 900 ms và giới hạn tốc độ tối đa ở bước chậm hơn trong phần còn lại của lượt xếp đội trên backend đó. Trước lần kéo lại, tool phải đọc được bộ đếm chưa tăng trên ảnh mới và tìm lại thẻ còn kéo được.
 
 ## Replay offline
 
