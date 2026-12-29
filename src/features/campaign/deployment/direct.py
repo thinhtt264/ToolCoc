@@ -49,9 +49,8 @@ class DirectDeploymentOutcome:
 class DragTiming:
     backend: str = ""
     successes: int = 0
-    minimum_hold_ms: int = 80
+    wgc_misses: int = 0
     recovery: bool = False
-    paced: bool = False
     response_s: float = 0.2
     quick_retry: bool = False
 
@@ -59,9 +58,7 @@ class DragTiming:
         if self.backend != backend:
             self.backend = backend
             self.successes = 0
-            self.minimum_hold_ms = 80
             self.recovery = False
-            self.paced = False
             self.response_s = 0.2
             self.quick_retry = False
 
@@ -70,14 +67,17 @@ class DragTiming:
         if self.backend == "wgc":
             if self.recovery:
                 return 150 if self.quick_retry else 900
-            return 150 if self.paced else 0
+            # A successful paced drag does not prove that unpaced moves work.
+            return 150 if self.wgc_misses else 0
         return 900 - 100 * min(3, self.successes // 2)
 
     @property
     def hold_ms(self) -> int:
         if self.recovery:
             return 200
-        return max(self.minimum_hold_ms, 140 - 20 * (self.successes // 2))
+        if self.wgc_misses <= 1:
+            return 160
+        return 180 if self.wgc_misses == 2 else 200
 
     @property
     def miss_check_s(self) -> float:
@@ -88,9 +88,7 @@ class DragTiming:
     ) -> None:
         if missed and self.backend == "wgc":
             self.quick_retry = not self.recovery and stable_miss
-            if self.hold_ms >= 140:
-                self.paced = True
-            self.minimum_hold_ms = min(200, self.hold_ms + 20)
+            self.wgc_misses += 1
             self.recovery = True
             self.successes = 0
             return
@@ -99,9 +97,6 @@ class DragTiming:
             self.response_s = max(latency, 0.75 * self.response_s + 0.25 * latency)
         if verified and latency < 0.45:
             self.successes += 1
-            if self.successes == 2 and self.paced:
-                self.paced = False
-                self.minimum_hold_ms = 140
         else:
             self.successes = 0
 

@@ -696,7 +696,7 @@ def test_verified_drag_uses_fresh_frames_without_reidentifying_card(monkeypatch)
     source.latest = lambda: replace(original_latest(), timestamp=time.monotonic())
 
     def drag(start, end, duration_ms, *, hold_ms):
-        assert (duration_ms, hold_ms) == (0, 140)
+        assert (duration_ms, hold_ms) == (0, 160)
         waits.clear()
         original_drag(start, end, duration_ms)
 

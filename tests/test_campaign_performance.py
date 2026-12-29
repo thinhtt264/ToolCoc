@@ -136,7 +136,7 @@ def test_short_retry_requires_consecutive_fresh_frames(monkeypatch, late_success
     assert stable_miss is not late_success
 
 
-def test_confirmed_miss_uses_short_retry_then_restores_speed():
+def test_confirmed_miss_uses_short_retry_then_keeps_successful_pacing():
     timing = DragTiming()
     timing.select("wgc")
     assert timing.miss_check_s == pytest.approx(0.6)
@@ -147,7 +147,7 @@ def test_confirmed_miss_uses_short_retry_then_restores_speed():
     timing.feedback(False, 0.1)
     for _ in range(2):
         timing.feedback(True, 0.12)
-    assert timing.duration_ms == 0
+    assert (timing.duration_ms, timing.hold_ms) == (150, 160)
     timing.feedback(False, 0.7, missed=True, stable_miss=True)
     timing.feedback(False, 0.7, missed=True, stable_miss=True)
     assert (timing.duration_ms, timing.hold_ms) == (900, 200)
@@ -208,27 +208,27 @@ def test_limited_variants_and_conflicts_survive_restart(tmp_path, runtime):
     assert not load().samples
 
 
-def test_timing_only_speeds_up_after_fast_verified_drags():
+def test_wgc_keeps_pickup_time_and_adb_only_speeds_up_after_verified_drags():
     timing = DragTiming()
     timing.select("wgc")
-    for hold in (140, 140, 120, 120, 100, 100, 80, 80):
+    for _ in range(15):
         assert timing.duration_ms == 0
-        assert timing.hold_ms == hold
+        assert timing.hold_ms == 160
         timing.feedback(True, 0.2)
-    assert timing.hold_ms == 80
+    assert timing.hold_ms == 160
     timing.feedback(False, 0.1)
     assert timing.duration_ms == 0
-    assert timing.hold_ms == 140
+    assert timing.hold_ms == 160
     for _ in range(8):
         timing.feedback(True, 0.2)
-    assert timing.hold_ms == 80
+    assert timing.hold_ms == 160
     timing.feedback(False, 0.1, missed=True)
     assert timing.duration_ms == 900
     assert timing.hold_ms == 200
     for _ in range(12):
         timing.feedback(True, 0.2)
-    assert timing.duration_ms == 0
-    assert timing.hold_ms == 100
+    assert timing.duration_ms == 150
+    assert timing.hold_ms == 160
     timing.select("adb")
     assert timing.duration_ms == 900
     for _ in range(12):
@@ -266,7 +266,22 @@ def test_fast_drag_miss_uses_safe_retry_and_paced_movement():
     assert (timing.duration_ms, timing.hold_ms) == (150, 160)
     timing.select("adb")
     timing.select("wgc")
-    assert (timing.duration_ms, timing.hold_ms) == (0, 140)
+    assert (timing.duration_ms, timing.hold_ms) == (150, 160)
+
+
+def test_stage_64_20_does_not_repeat_missed_timing_every_third_card():
+    timing = DragTiming()
+    timing.select("wgc")
+    assert (timing.hold_ms, timing.duration_ms) == (160, 0)
+    for hold in (160, 180, 200, 200):
+        timing.feedback(False, 1.8, missed=True)
+        assert (timing.hold_ms, timing.duration_ms) == (200, 900)
+        timing.feedback(False, 0.2)  # Successful retry, excluded from first-attempt streak.
+        for _ in range(2):
+            assert (timing.hold_ms, timing.duration_ms) == (hold, 150)
+            timing.feedback(True, 0.1)
+        assert (timing.hold_ms, timing.duration_ms) == (hold, 150)
+    assert DragTiming(backend="wgc").hold_ms == 160
 
 
 @pytest.mark.parametrize("bad", ["stale", "blank"])
