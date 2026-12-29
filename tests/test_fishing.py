@@ -321,6 +321,7 @@ def test_fishing_terminal_forever_restarts_after_reward(tmp_path: Path, monkeypa
     assert len(taps) == 4
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_fishing_tab_has_start_and_stop(tmp_path: Path, monkeypatch):
     import tkinter as tk
 
@@ -361,6 +362,7 @@ def test_fishing_tab_has_start_and_stop(tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.parametrize("result_screen", ["reward", "result"])
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_fishing_gui_counts_catches_and_completed_failures_once(
     tmp_path: Path, monkeypatch, result_screen: str
 ):
@@ -479,6 +481,7 @@ def test_fishing_flow_waits_for_bite_then_clicks_purple_button():
     assert len(taps) == 3
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_fishing_run_options_are_saved_separately(tmp_path: Path, monkeypatch):
     import tkinter as tk
 

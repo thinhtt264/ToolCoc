@@ -18,19 +18,23 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-
+from gametool.core import Frame, Point, Rect
 from gametool.features.campaign.card_cache import CampaignCardCache
 from gametool.features.campaign.deployment.direct import deploy_formation_direct as current_deploy
+from gametool.features.campaign.deployment.recall import (
+    CampaignSlot,
+    DeployedTatari,
+    campaign_board_grid,
+)
 from gametool.features.campaign.formations import CampaignFormation, FormationLookup
-from gametool.features.campaign.deployment.recall import CampaignSlot, DeployedTatari, campaign_board_grid
+from gametool.features.campaign.metrics import CampaignMetrics, active_metrics, measure
 from gametool.features.campaign.runtime import CampaignRuntime
-from gametool.core import Frame, Point, Rect
 
 root = Path(__file__).resolve().parents[1]
 runtime = CampaignRuntime(root / "assets")
 names = {
     "grass": ("Jarachnid", "Slobberlama", "Pandaroot", "Capobeetle", "Cluckeroo"),
-    "rock": ("Rockzilla", "Dozy", "Zenscarab", "Cragolin", "Rockwu"),
+    "rock": ("Rockzilla", "Bastogard", "Zenscarab", "Cragolin", "Rockwu"),
     "lightning": ("Voltmare", "Cheerspring", "Synthhog", "Nekowatt", "Hippiehog"),
 }
 paths = {
@@ -50,7 +54,7 @@ points = {
     },
     "rock": {
         "Rockzilla": Point(55, 645),
-        "Dozy": Point(144, 645),
+        "Bastogard": Point(144, 645),
         "Zenscarab": Point(233, 645),
         "Cragolin": Point(411, 645),
         "Rockwu": Point(55, 745),
@@ -133,6 +137,21 @@ def run(deploy, cache=None):
             if start in deployed_points[active[0]]:
                 raise AssertionError(("Card dragged twice", ref.name))
             target = target_by_family[ref.family]
+            grid = campaign_board_grid(picture())
+            # Check the actual input against the target cell, independently of the simulated reader.
+            center = grid.center(*target)
+            assert abs(center.x - end.x) < (grid.center(1, 2).x - grid.center(1, 1).x) / 2, (
+                ref.name,
+                target,
+                center,
+                end,
+            )
+            assert abs(center.y - end.y) < (grid.center(2, 1).y - grid.center(1, 1).y) / 2, (
+                ref.name,
+                target,
+                center,
+                end,
+            )
             count[0] += 1
             deployed_points[active[0]].add(start)
             placed.append((ref.name, target, end))
@@ -161,9 +180,17 @@ def run(deploy, cache=None):
 
     board.identify_slot = identify_slot
     first = Frame(picture(), time.monotonic(), 0)
+    metrics = active_metrics.get()
+    if metrics:
+        metrics.stage = "35-55"
+        metrics.turn += 1
+        measure(
+            "simulation", cache="none" if cache is None else "warm" if cache.samples else "cold"
+        )
     start = time.perf_counter()
     result = deploy(first, lookup, Source(), Controller(), board, CountReader(), card_cache=cache)
     elapsed = (time.perf_counter() - start) * 1000
+    measure("deployment", start, completed=True)
     expected = {name for group in names.values() for name in group}
     assert len(result.deployed) == len(placed) == count[0] == 15, (result.deployed, placed, count)
     assert set(result.deployed) == expected, result.deployed
@@ -174,7 +201,7 @@ def run(deploy, cache=None):
 def deploy_from_git_ref(reference: str):
     path = "src/features/campaign/deployment/direct.py"
     result = subprocess.run(
-        ["git", "show", f"{reference}:{path}"], cwd=root, capture_output=True, text=True
+        ["git", "show", f"{reference}:{path}"], check=False, cwd=root, capture_output=True, text=True
     )
     if result.returncode == 0:
         source = result.stdout
@@ -214,6 +241,7 @@ def deploy_from_git_ref(reference: str):
 def summarize(values: list[float]) -> dict[str, float]:
     return {
         "median_s": round(statistics.median(values) / 1000, 3),
+        "p95_s": round(float(np.percentile(values, 95)) / 1000, 3),
         "min_s": round(min(values) / 1000, 3),
         "max_s": round(max(values) / 1000, 3),
     }
@@ -257,9 +285,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runs", type=int, default=3, help="Repeat each deployment mode")
     parser.add_argument(
         "--baseline-ref",
-        help="Compare with campaign_direct_deploy.py at a Git ref, for example HEAD",
+        help="Only compare direct.py from a Git ref. All imported detectors and caches remain current",
+    )
+    parser.add_argument(
+        "--metrics", type=Path, help="Write simulation metrics in a separate directory"
     )
     args = parser.parse_args(argv)
+    cv2.setNumThreads(1)
+    cv2.ocl.setUseOpenCL(False)
     if args.runs < 1:
         parser.error("--runs must be positive")
     deployments = [("current", current_deploy)]
@@ -272,14 +305,25 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         "15-card offline deployment: real roster captures; simulated input, count, "
-        "and board identity. Asset loading is excluded.",
+        "and board identity. Runtime setup is excluded. Lazy index builds are included.",
         flush=True,
     )
-    results = {
-        label: benchmark_deployment(deploy, args.runs, label) for label, deploy in deployments
-    }
-    results["real_board_detector_15"] = benchmark_board_detector(args.runs)
-    print(json.dumps(results, indent=2), flush=True)
+    metrics = CampaignMetrics(args.metrics) if args.metrics else None
+    token = active_metrics.set(metrics)
+    try:
+        results = {
+            label: benchmark_deployment(deploy, args.runs, label) for label, deploy in deployments
+        }
+        results["real_board_detector_15"] = benchmark_board_detector(args.runs)
+        print(json.dumps(results, indent=2), flush=True)
+    except Exception:
+        if metrics:
+            metrics.outcome = "error"
+        raise
+    finally:
+        active_metrics.reset(token)
+        if metrics and not metrics.finish():
+            print("Cannot save simulation metrics", file=sys.stderr)
     return 0
 
 

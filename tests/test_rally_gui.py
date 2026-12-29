@@ -10,6 +10,7 @@ from gametool.ui.app import GameToolWindow
 from gametool.ui.tabs import rally
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_san_vang_tab_has_visible_new_badge_and_start_stop(monkeypatch, tmp_path):
     monkeypatch.setattr("gametool.ui.app.data_root", lambda: tmp_path)
     monkeypatch.setattr("gametool.ui.app.PUBLIC_KEYS", {})

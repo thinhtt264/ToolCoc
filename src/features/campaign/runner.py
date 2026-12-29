@@ -32,6 +32,7 @@ from gametool.desktop.windows import (
     WindowOrAdbInput,
     locate_viewport,
 )
+from gametool.features.campaign.capture import CampaignCapture
 from gametool.features.campaign.card_cache import CampaignCardCache, campaign_card_cache_root
 from gametool.features.campaign.deployment.arrange import start_auto_battle
 from gametool.features.campaign.deployment.direct import (
@@ -41,9 +42,11 @@ from gametool.features.campaign.deployment.direct import (
     should_rebuild_formation,
 )
 from gametool.features.campaign.frame_log import CampaignFrameLog
+from gametool.features.campaign.metrics import CampaignMetrics, active_metrics, measure
 from gametool.features.campaign.retry import CampaignLossTracker, retry_if_defeated
 from gametool.features.campaign.runtime import CampaignRuntimeCache
 from gametool.features.campaign.selection import CampaignFormationSelection
+from gametool.features.campaign.transitions import TransitionHints, game_build
 
 
 def run_campaign(
@@ -56,14 +59,17 @@ def run_campaign(
     device: tuple[Path, str, str] | None = None,
     output: Path | None = None,
     retry_after_error: bool = True,
+    _metrics: CampaignMetrics | None = None,
 ) -> None:
     output = output or data_root() / "campaign/output"
+    metrics = _metrics or CampaignMetrics(output)
+    token = active_metrics.set(metrics)
     runtime = None
     last_frame = None
-    retrying = False
     frame_log: CampaignFrameLog | None = None
 
     def emit(event: dict[str, Any], exception: Exception | None = None) -> None:
+        measure("action", name=event["event"])
         if event["event"].startswith("campaign_"):
             write_log_event(output, event, exception)
         publish_worker_event(publish, output, event, exception)
@@ -73,7 +79,10 @@ def run_campaign(
         emit({"event": "device", "title": title, "serial": serial})
         adb = AdbClient(str(adb_path), serial)
         density = adb.display_density()
-        fast_capture = sys.platform == "win32" and device is None
+        mode = editor.capture_mode if editor else "auto"
+        fast_capture = sys.platform == "win32" and device is None and mode != "adb"
+        if mode == "wgc" and not fast_capture:
+            raise DisplayConfigurationError("WGC cần cửa sổ LDPlayer trên Windows")
         source: AdbFrameSource | WgcSource
         controller: InputController
         fallback_source: AdbFrameSource | None = None
@@ -81,21 +90,37 @@ def run_campaign(
         if fast_capture:
             window = select_ldplayer_window(find_ldplayer_windows())
             viewport = locate_viewport(root_hwnd=window.hwnd)
-            fallback_source = AdbFrameSource(adb)
-            fallback_input = AdbInput(adb, fallback_source)
-            source = WgcSource(viewport, locator=PinnedViewport(viewport), fallback=fallback_source)
-            controller = WindowOrAdbInput(
-                source, PostMessageInput(viewport, delay_s=0.01), fallback_input
-            )
+            window_input = PostMessageInput(viewport, delay_s=0.01)
+            if mode == "wgc":
+                source = WgcSource(viewport, locator=PinnedViewport(viewport))
+                controller = window_input
+            else:
+                fallback_source = AdbFrameSource(adb)
+                fallback_input = AdbInput(adb, fallback_source)
+                source = WgcSource(
+                    viewport, locator=PinnedViewport(viewport), fallback=fallback_source
+                )
+                controller = WindowOrAdbInput(source, window_input, fallback_input)
         else:
             source = AdbFrameSource(adb)
             controller = AdbInput(adb, source)
         if cache is None:
             cache = CampaignRuntimeCache(resource_root() / "assets")
         runtime = cache.get()
-        card_cache = CampaignCardCache(
-            campaign_card_cache_root(output), serial, resource_root() / "assets"
-        )
+        build = game_build(adb)
+        hints = TransitionHints(adb)
+        capture = CampaignCapture(source)
+        if hasattr(runtime, "board") and hasattr(runtime.board, "portraits"):
+            runtime.board.portraits.build = build
+        cache_root = campaign_card_cache_root(output)
+        if build:
+            card_cache = CampaignCardCache(cache_root, serial, resource_root() / "assets", build)
+        else:
+            card_cache = CampaignCardCache(cache_root, serial, resource_root() / "assets")
+            if hasattr(card_cache, "persistent"):
+                card_cache.persistent = False
+                card_cache.samples.clear()
+        measure("session", mode=mode, build=build)
         detector = runtime.home
         stage_reader = runtime.stage
         loss_tracker = CampaignLossTracker(output / "losses.json", serial)
@@ -123,9 +148,10 @@ def run_campaign(
             existing_lineup_stage: str | None = None
             existing_lineup_losses = 0
             after_defeat = False
+            boss_pending = False
             pending_defeat = False
             while not control.stop_event.is_set():
-                frame = source.latest()
+                frame = capture.latest()
                 if frame is None:
                     if time.monotonic() >= capture_deadline:
                         break
@@ -213,9 +239,13 @@ def run_campaign(
                         if started_fallback:
                             fallback_source.start()
                         try:
-                            if fallback_source.latest() is None:
+                            retry_image = CampaignCapture(fallback_source).latest()
+                            if retry_image is None or unlock is None:
                                 raise RuntimeError("ADB screenshot unavailable for campaign click")
-                            fallback_input.tap(chapter_battle_point)
+                            confirmed_point = unlock.battle_button(retry_image.image)
+                            if confirmed_point is None:
+                                raise RuntimeError("Campaign button changed on ADB retry")
+                            fallback_input.tap(confirmed_point)
                         finally:
                             if started_fallback:
                                 fallback_source.stop()
@@ -292,7 +322,7 @@ def run_campaign(
                         battle_stage = observed
                     retry = retry_if_defeated(
                         frame,
-                        source,
+                        capture,
                         controller,
                         runtime.retry_button.detect,
                         detector.deployment_bar_visible,
@@ -342,7 +372,9 @@ def run_campaign(
                             )
                         continue_clicked_at = None
                         continue_attempts = 0
-                    elif continue_clicked_at is None or now - continue_clicked_at >= 2:
+                    elif continue_attempts < 3 and (
+                        continue_clicked_at is None or now - continue_clicked_at >= 2
+                    ):
                         use_adb = continue_attempts > 0 and fallback_input is not None
                         if use_adb:
                             assert fallback_source is not None
@@ -351,11 +383,15 @@ def run_campaign(
                             if started_fallback:
                                 fallback_source.start()
                             try:
-                                if fallback_source.latest() is None:
+                                retry_image = CampaignCapture(fallback_source).latest()
+                                if retry_image is None:
                                     raise RuntimeError(
                                         "ADB screenshot unavailable for campaign click"
                                     )
-                                fallback_input.tap(continue_point)
+                                confirmed_point = runtime.continue_button.detect(retry_image.image)
+                                if confirmed_point is None:
+                                    raise RuntimeError("Campaign button changed on ADB retry")
+                                fallback_input.tap(confirmed_point)
                             finally:
                                 if started_fallback:
                                     fallback_source.stop()
@@ -392,17 +428,22 @@ def run_campaign(
                             if started_fallback:
                                 fallback_source.start()
                             try:
-                                if fallback_source.latest() is None:
+                                retry_image = CampaignCapture(fallback_source).latest()
+                                if retry_image is None:
                                     raise RuntimeError(
                                         "ADB screenshot unavailable for campaign click"
                                     )
-                                fallback_input.tap(boss_point)
+                                confirmed_point = runtime.boss.detect(retry_image.image)
+                                if confirmed_point is None:
+                                    raise RuntimeError("Campaign button changed on ADB retry")
+                                fallback_input.tap(confirmed_point)
                             finally:
                                 if started_fallback:
                                     fallback_source.stop()
                         else:
                             controller.tap(boss_point)
                         battle_started_at = None
+                        boss_pending = True
                         boss_click_attempts += 1
                         boss_clicked_at = now
                         emit(
@@ -453,7 +494,11 @@ def run_campaign(
                     if now >= next_wait_notice:
                         emit({"event": "campaign_waiting_for_bar"})
                         next_wait_notice = now + 10
-                    control.stop_event.wait(0.5)
+                    waiting = time.monotonic()
+                    hinted = transition_deadline is not None and hints.poll()
+                    control.stop_event.wait(
+                        max(0, (0.9 if hinted else 0.5) - (time.monotonic() - waiting))
+                    )
                     continue
                 if continue_clicked_at is not None:
                     emit(
@@ -495,7 +540,11 @@ def run_campaign(
                     stage_read_deadline = None
                     chapter, stage = stage_code
                     code = f"{chapter}-{stage}"
+                    metrics.stage = code
+                    metrics.turn += 1
+                    loading = time.perf_counter()
                     lookup = runtime.formation(code)
+                    measure("formation", loading, found=lookup.formation is not None)
                     formation = lookup.formation
                     if editor is None:
                         editor = CampaignFormationSelection()
@@ -543,6 +592,17 @@ def run_campaign(
                         if control.stop_event.is_set():
                             emit({"event": "stopped"})
                             return
+                    if frame.timestamp:
+                        # The online lookup and manual editing can outlive the source frame.
+                        latest = capture.latest()
+                        if (
+                            latest is None
+                            or not detector.deployment_bar_visible(latest.image)
+                            or stage_reader.read(latest.image) != stage_code
+                        ):
+                            measure("rescan", reason="stage_changed")
+                            continue
+                        frame = latest
                     lookup = editor.active_lookup()
                     signature = formation_signature(lookup) if formation is not None else None
                     if existing_lineup_stage != code:
@@ -593,6 +653,21 @@ def run_campaign(
                     if signature is None:
                         deployed_signature = None
                         emit({"event": "campaign_existing_lineup", "stage": code})
+                    elif (
+                        deployed_signature is not None
+                        and len(deployed_signature) == 15
+                        and len(signature) == 15
+                        and editor.can_keep_winning(
+                            last_started_stage,
+                            chapter,
+                            stage,
+                            defeat=after_defeat,
+                            boss=boss_pending,
+                        )
+                        and runtime.count.read(frame.image) == 15
+                    ):
+                        emit({"event": "campaign_keep_winning", "stage": code})
+                        measure("keep_winning")
                     elif should_rebuild_formation(deployed_signature, signature):
                         emit(
                             {
@@ -606,11 +681,16 @@ def run_campaign(
                             source.frame_observer = partial(
                                 frame_log.capture, normalize=source.normalizer.normalize
                             )
+                        for backend in (source, fallback_source):
+                            if backend is not None and hasattr(backend, "normalizer"):
+                                backend.normalizer.retain_roster = True
+                        deploying = time.perf_counter()
+                        completed = False
                         try:
                             deployment = deploy_formation_direct(
                                 frame,
                                 lookup,
-                                source,
+                                capture,
                                 controller,
                                 runtime.board,
                                 runtime.count,
@@ -619,13 +699,16 @@ def run_campaign(
                                     {"event": "campaign_deploy_progress", "message": message}
                                 ),
                                 card_cache=card_cache,
-                                # Tạm bỏ bước rà soát toàn bộ đội hình sau khi kéo.
-                                # verify_board=True,
                             )
+                            completed = True
                         except InterruptedError:
                             emit({"event": "stopped"})
                             return
                         finally:
+                            measure("deployment", deploying, completed=completed)
+                            for backend in (source, fallback_source):
+                                if backend is not None and hasattr(backend, "normalizer"):
+                                    backend.normalizer.retain_roster = False
                             if isinstance(source, WgcSource):
                                 source.frame_observer = None
                         frame_log = None
@@ -659,16 +742,29 @@ def run_campaign(
                             }
                         )
                     after_defeat = False
+                    boss_pending = False
                     if control.stop_event.is_set():
                         emit({"event": "stopped"})
                         return
+                    if frame.timestamp:
+                        ready = capture.latest()
+                        if (
+                            ready is None
+                            or not detector.deployment_bar_visible(ready.image)
+                            or stage_reader.read(ready.image) != stage_code
+                            or runtime.count.read(ready.image)
+                            != (len(signature) if signature is not None else 15)
+                        ):
+                            raise RuntimeError("Campaign board changed before battle")
                     emit({"event": "campaign_battle_progress"})
                     battle_stage = code
+                    starting = time.perf_counter()
                     battle = start_auto_battle(
-                        source,
+                        capture,
                         controller,
                         runtime.home.deployment_bar_visible,
                     )
+                    measure("battle_start", starting, started_battle=battle.started)
                     last_frame = battle.frame
                     battle_frame = output / "battle_after.png"
                     output.mkdir(parents=True, exist_ok=True)
@@ -706,8 +802,11 @@ def run_campaign(
                     }
                 )
         finally:
+            if hasattr(runtime, "board") and hasattr(runtime.board, "portraits"):
+                runtime.board.portraits.native = None
             source.stop()
     except DisplayConfigurationError as error:
+        metrics.outcome = "preflight_error"
         publish({"event": "preflight_error", "reason": str(error)})
     except Exception as error:  # noqa: BLE001 - surface worker failures in the GUI
         if isinstance(error, DirectDeploymentError):
@@ -742,7 +841,7 @@ def run_campaign(
                 },
                 error,
             )
-            retrying = True
+            measure("worker_retry")
             run_campaign(
                 control,
                 publish,
@@ -752,8 +851,10 @@ def run_campaign(
                 device=device,
                 output=output,
                 retry_after_error=False,
+                _metrics=metrics,
             )
         else:
+            metrics.outcome = "error"
             emit(
                 {
                     "event": "error",
@@ -770,5 +871,10 @@ def run_campaign(
                 error,
             )
     finally:
-        if not retrying:
+        active_metrics.reset(token)
+        if _metrics is None:
+            if control.stop_event.is_set():
+                metrics.outcome = "stopped"
+            saved = metrics.finish()
+            publish({"event": "campaign_monitor", "saved": saved, "run": metrics.run})
             publish({"event": "worker_done"})

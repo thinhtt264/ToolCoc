@@ -127,7 +127,12 @@ class AdbFrameSource:
         normalized, self.viewport = self.normalizer.normalize_with_viewport(image, self.viewport)
         self.normalized_height = normalized.shape[0]
         self.index += 1
-        return Frame(normalized, capture_started_at, self.index)
+        return Frame(
+            normalized,
+            capture_started_at,
+            self.index,
+            self.normalizer.roster_strip(image, self.viewport),
+        )
 
     def stop(self) -> None:
         self.running = False

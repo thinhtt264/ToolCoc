@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 from gametool.core import Frame, FrameSource, InputController, Point, Rect
+from gametool.features.campaign.portrait_index import PortraitIndex
 from gametool.tatari_assets import TatariCatalog, TatariReference
 
 if TYPE_CHECKING:
@@ -618,7 +619,9 @@ class CampaignBoardDetector:
         self.verified_roster_templates = {
             key: tuple(samples) for key, samples in verified.items()
         }
-        for tatari in (catalog or TatariCatalog(asset_root)).entries:
+        entries = tuple((catalog or TatariCatalog(asset_root)).entries)
+        self.portraits = PortraitIndex(asset_root, entries)
+        for tatari in entries:
             sprite = cv2.imread(str(tatari.image_path), cv2.IMREAD_UNCHANGED)
             if sprite is None or sprite.shape[2] != 4:
                 raise ValueError(f"Invalid Tatari sprite: {tatari.image_path}")

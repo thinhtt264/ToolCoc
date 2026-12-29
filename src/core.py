@@ -35,6 +35,7 @@ class Frame:
     image: np.ndarray
     timestamp: float
     index: int
+    roster_strip: np.ndarray | None = None
 
 
 @dataclass(frozen=True)

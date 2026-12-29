@@ -1,0 +1,78 @@
+# Đo hiệu năng Chiến dịch
+
+## Monitor trên Windows
+
+Chọn cách chụp trong tab **Chiến dịch** trước khi bấm **Start**. LDPlayer vẫn cần 1080 × 1920 và 480 DPI.
+
+- **Auto** ưu tiên WGC. Nếu cửa sổ thay đổi, ảnh cũ, trống hoặc quá hạn chờ, tool thử ADB. Thời gian chờ WGC điều chỉnh theo độ trễ ADB và số lần mất ảnh liên tiếp. Mỗi lượt vẫn thử lại WGC.
+- **WGC** chỉ chụp cửa sổ LDPlayer trên Windows. **ADB** chụp và gửi thao tác qua ADB. Kết nối ADB vẫn dùng để kiểm tra thiết bị, phiên bản và tín hiệu chuyển cảnh trong cả ba chế độ.
+- Mặc định tool bám theo family và ô của đội đề xuất. Tùy chọn **Giữ đội thắng đến khi thua hoặc gặp trùm** chỉ áp dụng cho hai ải liên tiếp cùng chương, có đội đã đặt trong phiên, đủ 15 quân và không chỉnh thủ công. Tool nhận biết trùm qua bước bấm nút Trùm trên bản đồ. Đề xuất của ải mới vẫn được tải và hiển thị.
+
+**Monitor chỉ ghi khi phiên kết thúc.** Trong lúc chạy, tool giữ các dòng JSON gần nhất trong RAM, tối đa 4 MiB dữ liệu đã mã hóa. Dừng bằng **Stop** và chờ dòng **Monitor** trong tab. Phiên kết thúc bình thường, dừng sớm, lỗi và thử lại đều có log. Một lần tự thử lại dùng cùng mã phiên, chỉ lưu khi lượt cuối kết thúc. Khi đóng cửa sổ, worker Chiến dịch được phép hoàn tất việc dừng và ghi log. Buộc tắt tiến trình hoặc mất điện trước khi ghi sẽ mất dữ liệu đang giữ trong RAM.
+
+- `%APPDATA%\GameTool\campaign\output\performance.jsonl` chứa phiên vừa kết thúc.
+- `performance.1.jsonl` chứa phiên liền trước. Sao chép file sau mỗi phiên nếu muốn so sánh nhiều cấu hình.
+- `run_end` có trạng thái, thời lượng và tổng số sự kiện từng loại trong cả phiên. Nếu có `truncated`, dữ liệu chi tiết đầu phiên đã bị loại. Các phân vị chỉ áp dụng cho phần còn lại.
+- Monitor chỉ lưu chỉ số, loại sự kiện, mã ải, family và tọa độ trong game. Không có ảnh, serial, URL, PID, nội dung logcat hay thông báo lỗi thô. Log hoạt động, ảnh chẩn đoán lỗi và cache thẻ hiện có được quản lý riêng.
+
+Chạy từ thư mục mã nguồn bằng PowerShell với Python 3.11 trở lên. Công cụ tổng hợp chỉ dùng thư viện chuẩn.
+
+```powershell
+$folder = Join-Path $env:APPDATA "GameTool\campaign\output"
+python scripts/campaign_metrics.py "$folder\performance.jsonl"
+python scripts/campaign_metrics.py "$folder" --by-turn
+python scripts/campaign_metrics.py "$folder" --stage 35-55
+```
+
+Dùng `--run` với mã phiên nếu cần lọc riêng. `--by-turn` nhóm theo phiên, ải và lượt chuẩn bị đánh. Các sự kiện trước khi đọc được mã ải ở lượt 0. Kiểm tra `skipped` nếu đọc file bị ngắt giữa dòng.
+
+| Nhóm | Cách đọc |
+|---|---|
+| `capture` | Xem P50/P95 của tổng thời gian lấy ảnh, tuổi ảnh, nguồn ảnh, lý do chuyển nguồn và số ảnh bị loại. `adb_ms` tính từ lúc bắt đầu screencap. `wgc_ms` là phần thời gian còn lại của lệnh lấy ảnh WGC, có thể gồm khởi động dự phòng. |
+| `button`, `transition_hint` | Điểm nút, lượt cần dò rộng và tín hiệu chuyển cảnh còn mới. Chỉ dùng tín hiệu đã kiểm tra PID và thời gian thiết bị để điều chỉnh chờ. Trước khi bấm vẫn phải nhận diện ảnh. |
+| `formation`, `recall`, `filter`, `scan`, `scroll` | Thời gian tải đội, thu hồi, đổi hệ, số lượt quét và thời gian cuộn. |
+| `recognition`, `indexed`, `geometry`, `fallback`, `color` | Theo dõi thời gian nhận diện, số điểm khớp hình học, độ phủ, đối thủ thứ hai và chênh điểm. `index` là chi phí tạo chỉ mục lần đầu theo hệ. |
+| `cache`, `learning`, `reuse` | Hit/miss theo lần tra cứu, số mẫu lưu, loại hoặc cách ly và số thẻ giữ nguyên hình. Một thẻ có thể được tra nhiều lần. |
+| `stability`, `drag`, `count_wait`, `confirmation` | Đo chờ thẻ ổn định, tuổi ảnh lúc duyệt kéo, thời gian thực thi input và thời gian xác nhận. `duration_ms` là thời gian di chuyển yêu cầu. `drag.ms` gồm cả giữ thẻ nếu backend hỗ trợ. |
+| `retry`, `wrong_family`, `wrong_slot`, `unverified_slot` | Xem theo lượt và đối chiếu `confirmation.redirected` để nhận biết ca được chuyển về ô hợp lệ. |
+| `deployment`, `battle_start`, `keep_winning` | Tổng thời gian xếp đội, thời gian mở trận và lượt dùng lại đội thắng. Tách lượt xếp không thành công khi so sánh. |
+
+Không cộng các pha lồng nhau. Ví dụ `confirmation` đã bao gồm `count_wait`. `deployment` đã gồm nhận diện, kéo và xác nhận. Để so máy yếu, giữ cùng phiên bản game, cấu hình, đội ban đầu và ải. Chạy nhiều lượt cho từng chế độ chụp, tách lần đầu học thẻ và các lần sau. Ghi số lần xếp lại, trận thua, sai family, sai ô và tổng số ải qua được cùng với P50/P95. Không suy rộng P95 từ vài lượt.
+
+## Nhận diện và thao tác
+
+Mẫu đã học chỉ gợi ý danh tính. Tool đối chiếu ảnh độc lập qua catalog, mẫu đã kiểm chứng hoặc bộ nhận diện cũ. Chỉ học từ lần kéo trực tiếp đã xác minh danh tính trên bàn và không chuyển hướng. Cache giới hạn 3 biến thể mỗi family, tier, trạng thái và hệ, tối đa 384 ảnh cho mỗi profile và bộ phiên bản. Đổi build game, catalog hoặc phiên bản bộ nhận diện sẽ dùng thư mục khác. Nếu không đọc được build, phiên chạy chỉ học trong RAM.
+
+Chỉ mục SIFT và FLANN chạy trên CPU, tạo khi cần và dùng lại trong runtime. Thử ảnh chuẩn hóa trước, sau đó thử vùng chân dung từ khung gốc lớn khi cần. Không tăng độ phân giải thiết bị. Có thể bổ sung tối đa 4 PNG chân dung đáng tin cậy cho từng dạng ở `assets/campaign/apk/<versionCode>/<tên file catalog bỏ .png>/`. Chỉ đọc thư mục đúng build. Không kèm dữ liệu xuất của build 4437.
+
+Sau mỗi hai lượt kéo được xác minh nhanh, thời gian di chuyển giảm từng bước từ 900 ms tới 600 ms. PostMessage giữ thẻ từ 140 đến 200 ms. Đổi backend, phản hồi chậm hoặc xác minh thất bại đưa nhịp về mức an toàn. Trước lần kéo lại, tool phải đọc được bộ đếm chưa tăng trên ảnh mới và tìm lại thẻ còn kéo được.
+
+## Replay offline
+
+```sh
+rtk uv run python scripts/bench_campaign_cards.py --runs 3
+rtk uv run python scripts/bench_campaign_deploy.py --runs 2 --metrics output/campaign-simulation
+rtk uv run python scripts/campaign_metrics.py output/campaign-simulation --by-turn
+```
+
+Replay thẻ dùng 38 vị trí có sẵn, một lượt làm nóng, không cache tự học. Ô (144, 645) trong `roster_31_66_rockwu.png` có râu trắng và giáp đá như `gopher/t3-bastogard.png`. Dùng family Gopher cho ô này. Hai ca yêu cầu từ chối là thẻ bị cắt và Polarpaw dễ nhầm ở 32-55.
+
+Replay 15 thẻ dùng ảnh thật của túi, mô phỏng nguồn ảnh, input, bộ đếm và danh tính trên bàn. Script kiểm tra điểm thả trong ô đích, đủ 15 thẻ và không kéo trùng. Mỗi lượt tạo runtime mới, có tính chi phí khởi tạo chỉ mục theo hệ trong quá trình kéo. Chạy lần lượt không cache, cache trống, cache đã học. `real_board_detector_15` đo bộ dò bàn riêng. Tham số `--baseline-ref` chỉ thay file `direct.py`. Để so sánh toàn bộ bộ nhận diện, chạy script với từng bản mã nguồn độc lập.
+
+## Kết quả replay ngày 29/12/2026
+
+Apple M4 Pro, macOS ARM64, một luồng OpenCV, tắt OpenCL. Đối chiếu mã nguồn `ddfef7a` và bản làm việc với cùng script và nhãn. Bản cũ chỉ nạp thêm bộ ghi monitor của script để chạy cùng giao diện benchmark. Các lượt chạy khi máy còn có tác vụ nền. Kết quả là mốc tham khảo cho bộ ảnh này.
+
+| Phép đo | Trước | Sau |
+|---|---:|---:|
+| 38 vị trí, lượt đầu gồm khởi tạo chỉ mục khi cần | 8,69 s | 4,61 s |
+| 38 vị trí sau làm nóng, trung vị 3 lượt | 6,79 s | 1,65 s |
+| P50 / P95 theo vị trí | 192 / 213 ms | 3,8 / 205 ms |
+| 15 thẻ không dùng cache, trung vị 2 lượt | 10,38 s | 5,99 s |
+| 15 thẻ cache trống, trung vị 2 lượt | 15,91 s | 6,02 s |
+| 15 thẻ cache đã học, trung vị 2 lượt | 9,36 s | 6,09 s |
+| Dò danh tính trên bàn riêng, 15 ô | 10,28 s | 10,57 s |
+
+Cả hai bản khớp 36 family và từ chối 2 ô theo kịch bản. Lần đo có gắn bộ đếm khi cache trống cho 46 → 16 lần gọi nhận diện và 11.500 → 560 phép so mẫu có mặt nạ bên trong nhận diện. Số lần gọi lấy khung hình trong mô phỏng là 91 → 93, không tương đương số lần chụp ADB thực tế. Độ trễ cao ở các ca cần dò lại và chi phí nhận diện trên bàn vẫn còn.
+
+Khi thử riêng PostMessage với đích giả, 15 lần kéo đủ 180 thông điệp mất 17,04 s ở nhịp cũ và 12,97 s với phản hồi nhanh giả lập. Không cộng phép đo này vào replay 15 thẻ. Chưa đo thời gian qua ải, FPS hay tỉ lệ kéo sai trên LDPlayer thật.

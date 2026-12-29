@@ -19,6 +19,20 @@ class FrameNormalizer:
     ):
         self.width, self.height, self.tolerance = width, height, tolerance
         self.stretch_to_target = stretch_to_target
+        self.retain_roster = False
+
+    def roster_strip(self, image: np.ndarray, viewport: Rect) -> np.ndarray | None:
+        if (
+            not self.retain_roster
+            or viewport.w < 675
+            or abs(viewport.w / viewport.h - 540 / 960) > self.tolerance
+        ):
+            return None
+        raw = viewport.crop(image)
+        strip = raw[round(viewport.h * 550 / 960) : round(viewport.h * 800 / 960)]
+        if viewport.w > 1080:
+            return cv2.resize(strip, (1080, 500), interpolation=cv2.INTER_AREA)
+        return strip.copy()
 
     def normalize(self, image: np.ndarray) -> np.ndarray:
         return self.normalize_with_viewport(image)[0]

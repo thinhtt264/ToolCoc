@@ -31,6 +31,21 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         campaign_options, text="Tùy chỉnh", command=self._toggle_campaign_manual
     )
     self.campaign_customize_button.pack(side="left")
+    self.campaign_keep_winning = tk.BooleanVar(value=False)
+    ttk.Checkbutton(
+        campaign_options,
+        text="Giữ đội thắng đến khi thua hoặc gặp trùm",
+        variable=self.campaign_keep_winning,
+    ).pack(side="left", padx=8)
+    self.campaign_capture_mode = tk.StringVar(value="Auto")
+    ttk.Label(campaign_options, text="Chụp ảnh").pack(side="left", padx=4)
+    ttk.Combobox(
+        campaign_options,
+        textvariable=self.campaign_capture_mode,
+        values=("Auto", "WGC", "ADB"),
+        width=6,
+        state="readonly",
+    ).pack(side="left")
     self.campaign_status_var = tk.StringVar(value="Sẵn sàng. Mở trang chủ Chiến dịch.")
     ttk.Label(campaign_tab, textvariable=self.campaign_status_var, style="Status.TLabel").pack(
         fill="x", pady=(12, 8)
@@ -83,6 +98,13 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
 
 def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
     match event["event"]:
+        case "campaign_monitor":
+            details = (
+                f"Đã lưu performance.jsonl · {event['run']}"
+                if event["saved"]
+                else "Không ghi được performance.jsonl"
+            )
+            self.append_log("Monitor", details, module="campaign")
         case "campaign_runtime_ready":
             self.append_log("Chiến dịch", "Đã nạp dữ liệu vào bộ nhớ", module="campaign")
         case "campaign_runtime_error":
@@ -168,6 +190,11 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 "Triển khai",
                 f"Đã kéo: {', '.join(event['deployed'])}",
                 module="campaign",
+            )
+        case "campaign_keep_winning":
+            self.campaign_status_var.set("Giữ đội vừa thắng")
+            self.append_log(
+                "Đội hình", f"Giữ đội vừa thắng cho màn {event['stage']}", module="campaign"
             )
         case "campaign_formation_reused":
             self.campaign_status_var.set("Đội hình không đổi; đang thử lại")

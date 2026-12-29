@@ -1,0 +1,295 @@
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+from gametool.core import Frame, Point
+from gametool.desktop.windows import Viewport, WgcSource
+from gametool.features.campaign.capture import CampaignCapture
+from gametool.features.campaign.card_cache import CampaignCardCache
+from gametool.features.campaign.deployment.deploy import _identify_roster_card
+from gametool.features.campaign.deployment.direct import DragTiming, _fresh
+from gametool.features.campaign.metrics import CampaignMetrics, active_metrics
+from gametool.features.campaign.runtime import CampaignRuntime
+from gametool.features.campaign.selection import CampaignFormationSelection
+from gametool.features.campaign.transitions import TransitionHints
+from gametool.vision.templates import FrameNormalizer
+
+
+@pytest.fixture(scope="module")
+def runtime():
+    return CampaignRuntime(Path("assets"))
+
+
+def test_index_reuses_catalog_and_falls_back_on_weak_evidence(runtime, monkeypatch):
+    image = cv2.imread("tests/campaign_captures/roster_31_66_rockwu.png")
+    point = Point(144, 645)
+    board = runtime.board
+    assert _identify_roster_card(image, point, board, "rock").name == "Bastogard"
+    index = board.portraits.indices["rock", "catalog"]
+    assert index and index is board.portraits._index("rock", "catalog")
+    assert all(ref.element == "rock" for ref, _ in index.entries)
+    monkeypatch.setattr(index, "resolve", lambda *_: None)
+    assert _identify_roster_card(image, point, board, "rock").family == "Gopher"
+
+
+def test_native_strip_is_bound_to_correct_frame(runtime):
+    frame = cv2.imread("tests/fixtures/campaign_roster_pandaroot.png")
+    native = cv2.resize(frame, (1080, 1920))
+    normalizer = FrameNormalizer()
+    normalized, viewport = normalizer.normalize_with_viewport(native)
+    assert normalizer.roster_strip(native, viewport) is None
+    normalizer.retain_roster = True
+    strip = normalizer.roster_strip(native, viewport)
+    portraits = runtime.board.portraits
+    portraits.native = normalized, strip
+    try:
+        assert np.array_equal(
+            portraits.crop(normalized, Point(98, 645)), native[1198:1316, 120:270]
+        )
+        assert portraits.crop(normalized.copy(), Point(98, 645)).shape[:2] == (59, 75)
+    finally:
+        portraits.native = None
+
+
+def test_limited_variants_and_conflicts_survive_restart(tmp_path, runtime):
+    rng = np.random.default_rng(1)
+    point = Point(60, 60)
+    images = [rng.integers(0, 255, (120, 120, 3), dtype=np.uint8) for _ in range(4)]
+
+    def load(build="4499"):
+        return CampaignCardCache(tmp_path, "one", Path("assets"), build)
+
+    cache = load()
+    for image in images:
+        cache.remember_available(image, point, runtime.catalog.find_name("Pandaroot")[0])
+    restored = load()
+    assert len(list(restored.directory.glob("*.png"))) == 3
+    assert not restored.match(images[0], point, "available", "grass")
+    assert all(
+        restored.match(img, point, "available", "grass") == ("pandaroo", 2) for img in images[1:]
+    )
+    assert not load("4500").match(images[-1], point, "available", "grass")
+    restored.remember_available(images[-1], point, runtime.catalog.find_name("Cluckeroo")[0])
+    assert not load().match(images[-1], point, "available", "grass")
+    (restored.directory / "index.json").write_text("[")
+    assert not load().samples
+
+
+def test_timing_only_speeds_up_after_fast_verified_drags():
+    timing = DragTiming()
+    timing.select("wgc")
+    assert timing.duration_ms == 900
+    for _ in range(9):
+        timing.feedback(True, 0.2)
+    assert timing.duration_ms == 600
+    timing.select("adb")
+    assert timing.duration_ms == 900
+    for _ in range(2):
+        timing.feedback(True, 0.2)
+    timing.feedback(True, 0.7)
+    assert timing.duration_ms == 900
+    timing.feedback(True, 0.2)
+    timing.feedback(False, 0.1)
+    assert timing.duration_ms == 900
+
+
+@pytest.mark.parametrize("bad", ["stale", "blank"])
+def test_capture_rejects_bad_wgc_and_recovers_without_stale_drag(bad):
+    image = cv2.imread("tests/fixtures/campaign_roster_pandaroot.png")
+    fallback = SimpleNamespace(
+        start=lambda: None, stop=lambda: None, latest=lambda: Frame(image, time.monotonic(), 2)
+    )
+    source = WgcSource(Viewport(1, "", 0, 0, 540, 960), fallback=fallback)
+    source.running = True
+    capture = CampaignCapture(source)
+    source.pending = (
+        (image, time.monotonic() - 2)
+        if bad == "stale"
+        else (np.zeros_like(image), time.monotonic())
+    )
+    first = capture.latest()
+    assert first and capture.last_backend == "adb" and source.last_capture_reason == f"wgc_{bad}"
+    source.pending = image, time.monotonic()
+    second = capture.latest()
+    assert second and capture.last_backend == "wgc"
+    assert _fresh(second, first) and not _fresh(first, second)
+    assert not _fresh(second, second) and not _fresh(None, first)
+
+
+def test_hint_is_ephemeral_pid_scoped_and_does_not_log_payload(tmp_path):
+    data = (
+        b'522\n100.005 522 1 I [igame]: [ed.ViewManager] push view: "ed.StageBattlePrepareView" private\n'
+        b'100.075 522 1 I [igame]: [ed.ViewManager] pop view: "ed.WorldMapView"\n522\n100.120\n'
+    )
+    hints = TransitionHints(SimpleNamespace(_run=lambda *args, **kwargs: data))
+    assert hints.parse(data.replace(b"100.120", b"103.100")) is None
+    assert hints.parse(data.replace(b"522 1", b"521 1")) is None
+    assert hints.parse(data.replace(b"522\n100.120", b"523\n100.120")) is None
+    metrics = CampaignMetrics(tmp_path, limit=500)
+    token = active_metrics.set(metrics)
+    try:
+        assert hints.poll()
+        assert hints.parse(data) is None
+        assert not metrics.path.exists()
+        assert metrics.finish()
+        assert b"private" not in metrics.path.read_bytes()
+        previous = metrics.path.read_bytes()
+        metrics = CampaignMetrics(tmp_path, limit=500)
+        for _ in range(20):
+            metrics.record("drag", attempt=1)
+        assert metrics.path.read_bytes() == previous
+        assert metrics.finish() and metrics.finish()
+        assert len(list(tmp_path.glob("*.jsonl"))) == 2
+        assert metrics.path.with_suffix(".1.jsonl").read_bytes() == previous
+        assert b"truncated" in metrics.path.read_bytes()
+        for path in tmp_path.glob("*.jsonl"):
+            assert path.stat().st_size <= 500
+            assert len({json.loads(row)["run"] for row in path.read_text().splitlines()}) == 1
+    finally:
+        active_metrics.reset(token)
+
+
+def test_keep_winning_is_opt_in_and_requires_consecutive_stages():
+    editor = CampaignFormationSelection()
+
+    def allowed(previous="35-35", defeat=False, boss=False):
+        return editor.can_keep_winning(previous, 35, 36, defeat=defeat, boss=boss)
+
+    assert not allowed()
+    editor.keep_winning = True
+    assert allowed()
+    assert not any((allowed("35-36"), allowed("34-35"), allowed(defeat=True), allowed(boss=True)))
+    editor.manual_enabled = True
+    assert not allowed()
+
+
+def test_stage_changes_during_lookup_prevent_deployment(tmp_path, monkeypatch, runtime):
+    from gametool.desktop.session import DesktopControl
+    from gametool.features.campaign import runner
+
+    control = DesktopControl()
+    image = cv2.imread("tests/fixtures/campaign_roster_pandaroot.png")
+    stages = iter(((35, 35), (35, 36)))
+
+    def read(_image):
+        stage = next(stages)
+        if stage == (35, 36):
+            control.stop_event.set()
+        return stage
+
+    source = SimpleNamespace(
+        start=lambda: None,
+        stop=lambda: None,
+        raw_width=1080,
+        raw_height=1920,
+        last_backend="adb",
+        latest=lambda: Frame(image, time.monotonic(), 1),
+    )
+    monkeypatch.setattr(
+        runner, "AdbClient", lambda *_: SimpleNamespace(display_density=lambda: 480)
+    )
+    monkeypatch.setattr(runner, "AdbFrameSource", lambda _: source)
+    monkeypatch.setattr(runner, "AdbInput", lambda *_: object())
+    monkeypatch.setattr(
+        runner, "deploy_formation_direct", lambda *_args, **_kwargs: pytest.fail("Stale stage")
+    )
+    monkeypatch.setattr(runtime.stage, "read", read)
+    monkeypatch.setattr(runtime, "formation", lambda _: runner_lookup)
+    from gametool.features.campaign.formations import FormationLookup
+
+    runner_lookup = FormationLookup(runtime.bundled.get(35, 35), "bundled", ())
+    events = []
+    runner.run_campaign(
+        control,
+        events.append,
+        cache=SimpleNamespace(get=lambda: runtime),
+        device=(tmp_path / "adb", "one", "AVD"),
+        output=tmp_path,
+        retry_after_error=False,
+    )
+    assert "stage_changed" in (tmp_path / "performance.jsonl").read_text()
+    assert not any(e["event"] == "error" for e in events)
+
+
+def test_native_crop_only_runs_after_weak_normalized_match(monkeypatch, runtime):
+    index = runtime.board.portraits
+    image = np.zeros((960, 540, 3), np.uint8)
+    monkeypatch.setattr(index, "native", (image, np.zeros((500, 1080, 3), np.uint8)))
+    widths = []
+    card = runtime.catalog.find_name("Pandaroot")[0]
+
+    def identify(crop, element):
+        widths.append(crop.shape[1])
+        return card if crop.shape[1] > 75 else None
+
+    monkeypatch.setattr(index, "match", identify)
+    assert index.identify(image, Point(276, 645), "grass") == card
+    assert widths == [75, 150]
+    assert index.identify(image.copy(), Point(276, 645), "grass") is None
+    assert widths == [75, 150, 75]
+
+
+def test_monitor_slow_disk_never_runs_on_gui_thread(tmp_path, monkeypatch):
+    import threading
+    from queue import Queue
+
+    from gametool.features.campaign import runner
+    from gametool.ui import session
+
+    caller = threading.current_thread()
+    messages = Queue()
+    window = SimpleNamespace(active_module="campaign", messages=messages)
+    stop = threading.Event()
+    writing = threading.Event()
+    release = threading.Event()
+    writers = []
+    real_open = Path.open
+
+    def slow_open(path, *args, **kwargs):
+        if path.parent == tmp_path and path.suffix == ".tmp":
+            writers.append(threading.current_thread())
+            writing.set()
+            if not release.wait(5):
+                raise OSError("GUI did not regain control")
+        return real_open(path, *args, **kwargs)
+
+    def preflight_error(*_args):
+        raise runner.DisplayConfigurationError("test")
+
+    monkeypatch.setattr(Path, "open", slow_open)
+    monkeypatch.setattr(session, "discover_ldplayer", lambda: (tmp_path / "adb", "test", "test"))
+    monkeypatch.setattr(
+        session,
+        "AdbClient",
+        lambda *_: SimpleNamespace(
+            framebuffer_size=lambda: (1080, 1920), display_density=lambda: 480
+        ),
+    )
+    monkeypatch.setattr(session, "track_module_started", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "AdbClient", preflight_error)
+
+    def target():
+        runner.run_campaign(
+            SimpleNamespace(stop_event=stop),
+            messages.put,
+            device=(tmp_path / "adb", "test", "test"),
+            output=tmp_path,
+        )
+
+    session.start_checked_worker(window, target, "CampaignWorker", stop)
+    try:
+        assert writing.wait(3)
+        assert writers == [window.worker] and window.worker is not caller
+        assert window.worker.is_alive()
+        assert not (tmp_path / "performance.jsonl").exists()
+        assert all(event["event"] != "worker_done" for event in messages.queue)
+    finally:
+        release.set()
+        window.worker.join(3)
+    assert not window.worker.is_alive()
+    assert (tmp_path / "performance.jsonl").is_file()
+    assert list(messages.queue)[-1]["event"] == "worker_done"

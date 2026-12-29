@@ -16,6 +16,7 @@ from gametool.features.campaign.selection import CampaignFormationSelection
 from gametool.ui.app import GameToolWindow
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_main_window_links_and_donate_popup(monkeypatch, tmp_path):
     monkeypatch.setattr("gametool.ui.app.data_root", lambda: tmp_path)
     monkeypatch.setattr("gametool.ui.app.PUBLIC_KEYS", {})
@@ -1432,6 +1433,7 @@ def test_campaign_worker_keeps_battle_state_when_speed_icon_is_missed(
     assert "campaign_battle_timeout" not in events
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_shared_button_opens_selected_modules_log_directory(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("gametool.ui.app.data_root", lambda: tmp_path)
     monkeypatch.setattr("gametool.ui.app.PUBLIC_KEYS", {})
@@ -1605,6 +1607,7 @@ def test_campaign_third_loss_shows_dialog(monkeypatch):
     assert dialogs == [("Chiến dịch đã dừng", "Ải 36-5 đã thua 3 lần. Tool đã dừng.")]
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_campaign_images_and_log_are_visible_together(tmp_path: Path, monkeypatch):
     from gametool.features.campaign.formations import resolve_campaign_positions
 
@@ -1625,6 +1628,9 @@ def test_campaign_images_and_log_are_visible_together(tmp_path: Path, monkeypatc
         root.deiconify()
         root.update()
 
+        assert window._campaign_warm_started
+        assert not window.campaign_keep_winning.get()
+        assert window.campaign_capture_mode.get() == "Auto"
         assert window.campaign_cells[2][0].cget("image")
         assert window.campaign_cells[2][0].cget("text") == ""
         assert window.campaign_log.winfo_ismapped()
@@ -1666,6 +1672,7 @@ def test_campaign_cell_explains_why_selection_is_unavailable_before_stage_load(
     assert messages == [("Chưa có đội hình", expected)]
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_campaign_picker_shows_one_image_per_family_and_filters_elements():
     from tkinter import ttk
 
@@ -1723,6 +1730,8 @@ def test_campaign_picker_shows_one_image_per_family_and_filters_elements():
         )
         all_filter.invoke()
         search = next(widget for widget in descendants(dialog) if isinstance(widget, ttk.Entry))
+        search_name = str(search.cget("textvariable"))
+        assert root.tk.call("trace", "info", "variable", search_name)
         search.insert(0, "firecoil")
         root.update()
         assert len(cards()) == 1
@@ -1732,6 +1741,7 @@ def test_campaign_picker_shows_one_image_per_family_and_filters_elements():
         )
         cards()[0].event_generate("<Button-1>")
         root.update()
+        assert not root.tk.call("trace", "info", "variable", search_name)
         lookup = editor.active_lookup()
         assert lookup.formation is not None
         assert lookup.formation.board[0][0].family == "Ashlarva"
@@ -1739,6 +1749,7 @@ def test_campaign_picker_shows_one_image_per_family_and_filters_elements():
         root.destroy()
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_adventure_clear_logs_keeps_running_fishing_and_its_log(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("gametool.ui.app.data_root", lambda: tmp_path)
     monkeypatch.setattr("gametool.ui.app.PUBLIC_KEYS", {})

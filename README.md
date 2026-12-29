@@ -68,9 +68,13 @@ xác nhận ô mới, tool dừng lượt triển khai và ghi chẩn đoán. Ca
 bắt đầu và cập nhật sau khi kéo được xác nhận; tiến hóa hoặc đổi sao làm ảnh thẻ đổi sẽ
 khiến cache miss và nhận diện lại. Xem [quy tắc nhận diện và kiểm tra ô kéo](docs/campaign-deployment.md).
 
-Sau khi vào **Tự Động Chiến Đấu**, tool giữ chu kỳ kiểm tra hiện tại và không xếp lại
-giữa các màn. Chỉ sau khi thua, nếu đội hình đề xuất khác đội hình đã đặt, tool mới thu hồi
-và kéo lại. Mỗi đội hình đã đặt được thử tối đa 3 lần thua, kể cả qua nhiều màn; đội hình
+Mặc định tool xếp lại khi family hoặc ô trong đề xuất thay đổi. Bật **Giữ đội thắng đến khi thua hoặc gặp trùm**
+trước **Start** để giữ đội đủ 15 Tatari khi qua ải liền kề trong cùng chương. Chế độ **Tùy chỉnh** luôn ưu tiên
+đội do bạn chọn. **Chụp ảnh** có ba lựa chọn **Auto**, **WGC** và **ADB**. Auto dùng WGC trên LDPlayer
+và chuyển sang ADB khi cần. [Hướng dẫn monitor và benchmark](docs/campaign-performance.md) giải thích
+cách đọc file `performance.jsonl` được ghi khi phiên kết thúc, kể cả khi bấm **Stop**.
+
+Mỗi đội hình đã đặt được thử tối đa 3 lần thua, kể cả qua nhiều màn; đội hình
 mới đặt sẽ reset bộ đếm. Khi đủ 3 lần thua, tool dừng và hiện dialog. Tool tự bấm
 **Chiến Đấu** trên bản đồ chương. Nếu gặp lỗi khi tìm family Tatari,
 tổng triển khai cuối không đủ, hoặc ảnh không rõ, tool tự chạy lại một lần từ màn hiện tại;

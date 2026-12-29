@@ -315,7 +315,16 @@ class WgcSource:
         self.window_valid = True
         self.last_backend: Literal["wgc", "adb"] = "wgc"
         self.last_capture_reason: (
-            Literal["wgc_frame", "wgc_timeout", "wgc_restart", "window_mismatch", "window_changed"] | None
+            Literal[
+                "wgc_frame",
+                "wgc_timeout",
+                "wgc_restart",
+                "wgc_stale",
+                "wgc_blank",
+                "window_mismatch",
+                "window_changed",
+            ]
+            | None
         ) = None
         self.capture_change_observer: Callable[[], None] | None = None
         self.last_input_backend: Literal["window", "adb"] = "window"
@@ -477,10 +486,16 @@ class WgcSource:
         self.last_capture_reason = "wgc_frame"
         if changed and self.capture_change_observer is not None:
             self.capture_change_observer()
-        return Frame(self.normalizer.normalize(image), timestamp, self.index)
+        normalized, viewport = self.normalizer.normalize_with_viewport(image)
+        return Frame(
+            normalized, timestamp, self.index, self.normalizer.roster_strip(image, viewport)
+        )
 
     def _fallback_latest(
-        self, reason: Literal["wgc_timeout", "window_mismatch", "window_changed"]
+        self,
+        reason: Literal[
+            "wgc_timeout", "wgc_stale", "wgc_blank", "window_mismatch", "window_changed"
+        ],
     ) -> Frame | None:
         changed = self.last_capture_reason != reason
         self.last_capture_reason = reason
@@ -497,7 +512,7 @@ class WgcSource:
             return None
         self.index += 1
         self.last_backend = "adb"
-        return Frame(frame.image, frame.timestamp, self.index)
+        return Frame(frame.image, frame.timestamp, self.index, frame.roster_strip)
 
     def stop(self) -> None:
         control = self.capture_control
@@ -588,8 +603,9 @@ class PostMessageInput:
 
     def drag(self, start: Point, end: Point, duration_ms: int) -> None:
         self._send(0x201, 1, start)
-        time.sleep(0.2)
-        if start.y >= 595 and end.y < 595:
+        roster_drag = start.y >= 595 and end.y < 595
+        time.sleep(min(0.2, max(0.14, duration_ms / 4500)) if roster_drag else 0.2)
+        if roster_drag:
             lift = Point(start.x, 585)
             points = [
                 Point(start.x, round(start.y + (lift.y - start.y) * step / 4))

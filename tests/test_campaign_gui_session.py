@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 from queue import Queue
@@ -101,6 +102,12 @@ def test_campaign_uses_full_existing_lineup_when_recommendation_is_missing(
         retry_after_error=False,
     )
 
+    monitor = [
+        json.loads(line) for line in (tmp_path / "performance.jsonl").read_text().splitlines()
+    ]
+    assert monitor[-1]["phase"] == "run_end"
+    assert monitor[-1]["outcome"] == "completed"
+    assert events[-2]["event"] == "campaign_monitor" and events[-2]["saved"]
     assert battles == expected_battles, events
     if expected_battles:
         assert [event["reason"] for event in events if event["event"] == "campaign_retry"] == [
@@ -546,6 +553,7 @@ def test_campaign_worker_retries_one_unexpected_error_then_stops(tmp_path, monke
             pass
 
         def start(self):
+            assert not (tmp_path / "performance.jsonl").exists()
             starts.append(True)
 
         def latest(self):
@@ -574,6 +582,12 @@ def test_campaign_worker_retries_one_unexpected_error_then_stops(tmp_path, monke
 
     events = list(window.messages.queue)
     assert len(starts) == 2
+    rows = [json.loads(line) for line in (tmp_path / "performance.jsonl").read_text().splitlines()]
+    assert len({row["run"] for row in rows}) == 1
+    assert sum(row["phase"] == "worker_retry" for row in rows) == 1
+    assert rows[-1]["phase"] == "run_end"
+    assert rows[-1]["outcome"] == ("error" if failures == 2 else "stopped")
+    assert not (tmp_path / "performance.1.jsonl").exists()
     assert [event["event"] for event in events].count("campaign_worker_retry") == 1
     assert [event["event"] for event in events].count("worker_done") == 1
     assert [event["event"] for event in events].count("error") == failures - 1

@@ -99,6 +99,8 @@ class GameToolWindow:
     campaign_start_button: ttk.Button
     campaign_stop_button: ttk.Button
     campaign_customize_button: ttk.Button
+    campaign_keep_winning: tk.BooleanVar
+    campaign_capture_mode: tk.StringVar
     campaign_status_var: tk.StringVar
     campaign_stage_var: tk.StringVar
     campaign_source_var: tk.StringVar
@@ -280,7 +282,7 @@ class GameToolWindow:
         self._treasure_tracking = treasure_hunt.build(treasure_tab, lambda: self.ldplayer_target)
         if sys.platform == "win32":
             self._build_ldplayer_menu()
-        self.notebook.bind("<<NotebookTabChanged>>", lambda _: self._on_campaign_tab(), add="+")
+        self.notebook.bind("<<NotebookTabChanged>>", lambda _: self._on_campaign_tab(campaign_tab), add="+")
         artifact_adventure.build(self, adventure_tab, settings)
         fishing.build(self, fishing_tab, fishing_settings)
         rally.build(self, rally_tab)
@@ -550,6 +552,9 @@ class GameToolWindow:
             return
         if self.worker is not None and self.worker.is_alive():
             return
+        if hasattr(self, "campaign_capture_mode"):
+            self._campaign_editor.capture_mode = self.campaign_capture_mode.get().lower()
+            self._campaign_editor.keep_winning = self.campaign_keep_winning.get()
         self.active_module = "campaign"
         self.campaign_control.stop_event.clear()
         self._campaign_resume.clear()
@@ -564,25 +569,31 @@ class GameToolWindow:
             self.run_campaign_worker, "CampaignWorker", self.campaign_control.stop_event
         )
 
-    def _on_campaign_tab(self) -> None:
-        if self.notebook.index(self.notebook.select()) != 3 or self._campaign_warm_started:  # type: ignore[no-untyped-call]
+    def _on_campaign_tab(self, tab: ttk.Frame) -> None:
+        if self.notebook.select() != str(tab) or self._campaign_warm_started:  # type: ignore[no-untyped-call]
             return
         self._campaign_warm_started = True
         threading.Thread(
-            target=self._warm_campaign_runtime, name="CampaignPreload", daemon=True
+            target=self._warm_campaign_runtime,
+            args=(self.campaign_runtime_cache, self.messages),
+            name="CampaignPreload",
+            daemon=True,
         ).start()
 
-    def _warm_campaign_runtime(self) -> None:
+    @staticmethod
+    def _warm_campaign_runtime(
+        cache: CampaignRuntimeCache, messages: queue.Queue[dict[str, Any]]
+    ) -> None:
         try:
-            self.campaign_runtime_cache.get()
-            self.messages.put({"event": "campaign_runtime_ready"})
+            cache.get()
+            messages.put({"event": "campaign_runtime_ready"})
         except Exception as error:  # noqa: BLE001 - report background preload failures
             write_log_event(
                 data_root() / "campaign/output",
                 {"event": "campaign_runtime_error", "reason": str(error)},
                 error,
             )
-            self.messages.put({"event": "campaign_runtime_error", "reason": str(error)})
+            messages.put({"event": "campaign_runtime_error", "reason": str(error)})
 
     def _build_ldplayer_menu(self) -> None:
         menu_bar = tk.Menu(self.root)

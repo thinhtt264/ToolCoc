@@ -2202,3 +2202,19 @@ def test_direct_deploy_reuses_cached_family_on_next_run(tmp_path, monkeypatch):
 
     assert first_pass_hits == 0
     assert any(result is not None for result in matches)
+
+
+def test_no_duplicate_drag_when_post_input_capture_is_lost(monkeypatch):
+    from gametool.features.campaign.deployment import direct
+
+    frame, lookup, source, controller, board, reader, _, actions = _single_pandaroot_game()
+    original_latest = source.latest
+    attempts = []
+    controller.drag = lambda *args: attempts.append(args)
+    source.latest = lambda: None if attempts else original_latest()
+    monkeypatch.setattr(direct.time, "sleep", lambda _: None)
+    monkeypatch.setattr(direct, "RECALL_STABILITY_INTERVAL_S", 0)
+    with pytest.raises(direct.DirectDeploymentError, match="not accepted"):
+        direct.deploy_formation_direct(frame, lookup, source, controller, board, reader)
+    assert len(attempts) == 1
+    assert not any(action[0] == "swipe" for action in actions)

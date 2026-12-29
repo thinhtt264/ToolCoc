@@ -29,6 +29,7 @@ from gametool.features.campaign.deployment.recall import (
     confirm_recall_count,
 )
 from gametool.features.campaign.formations import FormationLookup
+from gametool.features.campaign.metrics import measure
 from gametool.tatari_assets import TatariReference
 
 ROSTER_STABILITY_INTERVAL_S = 0.2
@@ -40,6 +41,44 @@ class DirectDeploymentOutcome:
     frame: Frame
     deployed: tuple[str, ...]
     substitutions: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(slots=True)
+class DragTiming:
+    backend: str = ""
+    successes: int = 0
+
+    def select(self, backend: str) -> None:
+        if self.backend != backend:
+            self.backend = backend
+            self.successes = 0
+
+    @property
+    def duration_ms(self) -> int:
+        return 900 - 100 * min(3, self.successes // 2)
+
+    @property
+    def stability_s(self) -> float:
+        return ROSTER_STABILITY_INTERVAL_S if self.successes < 2 else 0.12
+
+    def feedback(self, verified: bool, latency: float) -> None:
+        self.successes = self.successes + 1 if verified and latency < 0.45 else 0
+
+
+def _fresh(frame: Frame | None, previous: Frame) -> bool:
+    if frame is None:
+        return False
+    # Offline replay sources can use a zero clock.
+    if frame.timestamp == previous.timestamp == 0:
+        return frame is not previous
+    return frame.timestamp > previous.timestamp and 0 <= time.monotonic() - frame.timestamp <= 1.5
+
+
+def _same_card(before: np.ndarray, after: np.ndarray, point: Point) -> bool:
+    x, y = point.x, point.y
+    return np.array_equal(
+        before[y - 46 : y + 48, x - 40 : x + 40], after[y - 46 : y + 48, x - 40 : x + 40]
+    )
 
 
 class DirectDeploymentError(RuntimeError):
@@ -145,7 +184,16 @@ def _confirmed_roster_card(
         first_cached = card_cache.match(before, point, "available", element)
         second_cached = card_cache.match(after, point, "available", element)
         if first_cached is not None and first_cached == second_cached:
-            quick = _quick_cached_roster_agreement(after, point, board, element, first_cached)
+            indexed = None
+            if 50 <= point.x <= after.shape[1] - 60:
+                indexed = board.portraits.identify(after, point, element)
+            if indexed and (indexed.family.casefold(), indexed.tier) == first_cached:
+                return indexed
+            quick = (
+                None
+                if indexed
+                else _quick_cached_roster_agreement(after, point, board, element, first_cached)
+            )
             if quick is None:
                 observed = _identify_roster_card(after, point, board, element, None)
             else:
@@ -162,16 +210,7 @@ def _confirmed_roster_card(
     second = _identify_roster_card(after, point, board, element, None)
     if first is not None and second is not None:
         return second if (first.family, first.tier) == (second.family, second.tier) else None
-    cached = _identify_roster_card(after, point, board, element, card_cache)
-    if cached is None:
-        return None
-    observed = first or second
-    if observed is not None and (observed.family, observed.tier) != (
-        cached.family,
-        cached.tier,
-    ):
-        return None
-    return cached
+    return None
 
 
 def _available_roster_card(
@@ -522,12 +561,18 @@ def _wait_for_deployment_layout(
     should_stop: Callable[[], bool],
 ) -> Frame:
     """Wait for the collapsed roster layout used by the deployment controls."""
-    current = source.latest() or frame
+    current = source.latest()
     deadline = time.monotonic() + 3
     collapse_requested = False
     while True:
         if should_stop():
             raise InterruptedError("Campaign deployment stopped")
+        if current is None:
+            if time.monotonic() >= deadline:
+                raise DirectDeploymentError("No fresh deployment frame", frame, {})
+            time.sleep(0.05)
+            current = source.latest()
+            continue
         if count_reader.read(current.image) is not None:
             return current
         if time.monotonic() >= deadline:
@@ -540,7 +585,7 @@ def _wait_for_deployment_layout(
             controller.tap(Point(495, 773))
             collapse_requested = True
         time.sleep(0.05)
-        current = source.latest() or current
+        current = source.latest()
 
 
 def deploy_formation_direct(
@@ -572,6 +617,7 @@ def deploy_formation_direct(
 
     on_progress("Đang thu hồi toàn bộ Tatari")
     for attempt in range(2):
+        recall_started = time.perf_counter()
         if attempt:
             on_progress("Đang thử thu hồi lại toàn bộ Tatari")
         controller.tap(Point(505, 443))
@@ -583,7 +629,14 @@ def deploy_formation_direct(
             should_stop=should_stop,
             stable_for_s=RECALL_STABILITY_INTERVAL_S,
         )
-        if cleared.stopped or cleared.verified:
+        measure(
+            "recall",
+            recall_started,
+            attempt=attempt + 1,
+            accepted=cleared.verified,
+            observed=cleared.count,
+        )
+        if cleared.stopped or cleared.verified or cleared.frame is None or cleared.count is None:
             break
     if cleared.stopped:
         raise InterruptedError("Campaign deployment stopped")
@@ -595,6 +648,7 @@ def deploy_formation_direct(
         )
 
     current = cleared.frame
+    timing = DragTiming()
     count = 0
     deployed: list[str] = []
     occupied_slots: set[tuple[int, int]] = set()
@@ -608,15 +662,18 @@ def deploy_formation_direct(
         if should_stop():
             raise InterruptedError("Campaign deployment stopped")
         on_progress(f"Đang tìm hệ {group.element}: {len(wanted)} Tatari")
+        filter_started = time.perf_counter()
+        filter_x = {"water": 120, "fire": 180, "grass": 240, "rock": 300, "lightning": 360}[
+            group.element
+        ]
         current = _wait_for_element_filter(
             source,
             controller,
             current,
-            {"water": 120, "fire": 180, "grass": 240, "rock": 300, "lightning": 360}[
-                group.element
-            ],
+            filter_x,
             should_stop,
         )
+        measure("filter", filter_started, element=group.element)
         observed_count = count_reader.read(current.image)
         if observed_count != count:
             raise DirectDeploymentError(
@@ -635,8 +692,10 @@ def deploy_formation_direct(
             if time.monotonic() >= deadline:
                 raise RuntimeError("Direct deployment timed out")
             fresh = source.latest()
-            if fresh is not None:
-                current = fresh
+            if fresh is None:
+                time.sleep(0.05)
+                continue
+            current = fresh
             observed_count = count_reader.read(current.image)
             if observed_count != count:
                 raise DirectDeploymentError(
@@ -644,7 +703,12 @@ def deploy_formation_direct(
                     current,
                     {"expected_count": count, "observed_count": observed_count},
                 )
+            board.portraits.native = (
+                (current.image, current.roster_strip) if current.roster_strip is not None else None
+            )
             cards = _visible_cards(current.image)
+            scan_started = time.perf_counter()
+            measure("scan", element=group.element, visible=len(cards), remaining=len(wanted))
             if not cards:
                 raise RuntimeError("Campaign roster is unrecognized")
             placed = False
@@ -664,7 +728,9 @@ def deploy_formation_direct(
                     if card_cache is not None
                     else None
                 )
-                card = _identify_roster_card(current.image, point, board, group.element, card_cache)
+                card = _identify_roster_card(
+                    current.image, point, board, group.element, card_cache if cached else None
+                )
                 if card is None:
                     continue
                 seen_cards.append(portrait)
@@ -678,38 +744,55 @@ def deploy_formation_direct(
                 if should_stop():
                     raise InterruptedError("Campaign deployment stopped")
                 candidate_image = current.image
+                timing.select(getattr(source, "last_backend", "unknown"))
+                stability_started = time.perf_counter()
                 for check_number in range(2):
                     if check_number:
-                        time.sleep(ROSTER_STABILITY_INTERVAL_S)
+                        time.sleep(timing.stability_s)
+                    if should_stop():
+                        raise InterruptedError("Campaign deployment stopped")
                     fresh = source.latest()
-                    if fresh is None:
-                        continue
+                    if fresh is None or not _fresh(fresh, current):
+                        measure("rescan", reason="stale")
+                        seen_cards.clear()
+                        rescan = True
+                        timing.feedback(False, 0)
+                        break
                     fresh_portrait = cv2.resize(
                         fresh.image[point.y - 25 : point.y + 25, point.x - 25 : point.x + 25],
                         (16, 16),
                         interpolation=cv2.INTER_AREA,
                     )
                     if (
-                        not any(
+                        _card_is_deployed(fresh.image, point)
+                        or not any(
                             abs(visible.x - point.x) <= 3 and visible.y == point.y
                             for visible in _visible_cards(fresh.image)
                         )
                         or float(np.mean(cv2.absdiff(portrait, fresh_portrait))) >= 12
                     ):
                         current = fresh
+                        timing.feedback(False, 0)
                         seen_cards.clear()
                         rescan = True
                         break
                     current = fresh
                 if rescan:
                     break
-                confirmed_card = (
-                    _confirmed_roster_card(
+                measure("stability", stability_started)
+                board.portraits.native = (
+                    (current.image, current.roster_strip)
+                    if current.roster_strip is not None
+                    else None
+                )
+                confirmed_card: TatariReference | None
+                if cached is None and _same_card(candidate_image, current.image, point):
+                    confirmed_card = card
+                    measure("reuse", element=group.element)
+                else:
+                    confirmed_card = _confirmed_roster_card(
                         candidate_image, current.image, point, board, group.element, card_cache
                     )
-                    if card_cache is not None
-                    else card
-                )
                 if confirmed_card is None:
                     seen_cards.clear()
                     rescan = True
@@ -721,6 +804,7 @@ def deploy_formation_direct(
                 placement = wanted[family]
                 seen_alternates.setdefault(family, set()).add(f"{card.name} T{card.tier}")
                 on_progress(f"Đang kéo {card.name} vào ô {placement.row}-{placement.column}")
+                measure("scan_to_candidate", scan_started, family=family)
                 card_frame = current
                 accepted = False
                 identity_verified = False
@@ -731,16 +815,60 @@ def deploy_formation_direct(
                     attempt_destination = _drag_destination(
                         grid, placement.row, placement.column, count, drag_number
                     )
-                    drag(point, attempt_destination, 900)
-                    for _ in range(12):
-                        time.sleep(0.15)
+                    if should_stop():
+                        raise InterruptedError("Campaign deployment stopped")
+                    timing.select(getattr(source, "last_backend", "unknown"))
+                    age = time.monotonic() - before.timestamp if before.timestamp else 0
+                    if count_reader.read(before.image) != count or _card_is_deployed(
+                        before.image, point
+                    ):
+                        raise DirectDeploymentError(
+                            "Campaign count changed or card unavailable", before, {}
+                        )
+                    if not _element_filter_selected(before.image, filter_x):
+                        raise DirectDeploymentError("Campaign element filter changed", before, {})
+                    if age > 1.5:
+                        seen_cards.clear()
+                        rescan = True
+                        timing.feedback(False, 0)
+                        break
+                    started = time.perf_counter()
+                    drag(point, attempt_destination, timing.duration_ms)
+                    measure(
+                        "drag",
+                        started,
+                        backend=timing.backend,
+                        duration_ms=timing.duration_ms,
+                        family=family,
+                        slot=[placement.row, placement.column],
+                        attempt=drag_number + 1,
+                        age_ms=round(age * 1000),
+                    )
+                    returned = time.monotonic()
+                    confirming = time.perf_counter()
+                    for poll in range(12):
+                        if should_stop():
+                            raise InterruptedError("Campaign deployment stopped")
+                        time.sleep(0.08 if poll == 0 and timing.successes >= 2 else 0.15)
                         next_frame = source.latest()
-                        if next_frame is None:
+                        if (
+                            next_frame is None
+                            or not _fresh(next_frame, current)
+                            or (next_frame.timestamp and next_frame.timestamp < returned)
+                        ):
                             continue
                         current = next_frame
                         if count_reader.read(current.image) == count + 1:
                             accepted = True
                             break
+                    response_s = time.perf_counter() - confirming
+                    measure(
+                        "count_wait",
+                        confirming,
+                        polls=poll + 1,
+                        accepted=accepted,
+                        expected=count + 1,
+                    )
                     drag_attempts.append(
                         (
                             card.name,
@@ -748,8 +876,8 @@ def deploy_formation_direct(
                             placement.column,
                             point,
                             attempt_destination,
-                            before,
-                            current,
+                            Frame(before.image, before.timestamp, before.index),
+                            Frame(current.image, current.timestamp, current.index),
                         )
                     )
                     if accepted:
@@ -777,7 +905,7 @@ def deploy_formation_direct(
                                     raise InterruptedError("Campaign deployment stopped")
                                 time.sleep(ROSTER_STABILITY_INTERVAL_S)
                                 confirmation = source.latest()
-                                if confirmation is None:
+                                if confirmation is None or not _fresh(confirmation, current):
                                     continue
                                 current = confirmation
                                 if count_reader.read(current.image) != count + 1:
@@ -823,6 +951,12 @@ def deploy_formation_direct(
                                 on_progress(
                                     f"Đang chuyển {actual.name} sang ô {actual_slot[0]}-{actual_slot[1]}"
                                 )
+                                measure(
+                                    "wrong_family",
+                                    family=family,
+                                    observed=actual_family,
+                                    slot=target_slot,
+                                )
                                 misplaced_frame = current
                                 grid = campaign_board_grid(current.image)
                                 controller.swipe(grid.center(*target_slot), grid.center(*actual_slot), 900)
@@ -831,7 +965,7 @@ def deploy_formation_direct(
                                         raise InterruptedError("Campaign deployment stopped")
                                     time.sleep(ROSTER_STABILITY_INTERVAL_S)
                                     refreshed = source.latest()
-                                    if refreshed is None:
+                                    if refreshed is None or not _fresh(refreshed, current):
                                         continue
                                     current = refreshed
                                     if count_reader.read(current.image) != count + 1:
@@ -848,6 +982,8 @@ def deploy_formation_direct(
                                     break
                             wrong_identity = True
                         if wrong_identity:
+                            if actual is None or actual.family.casefold() not in wanted:
+                                measure("wrong_family", family=family, slot=target_slot)
                             raise DirectDeploymentError(
                                 f"Campaign drag placed wrong Tatari: {card.name}",
                                 current,
@@ -865,6 +1001,11 @@ def deploy_formation_direct(
                                 or observed_count != count + 1
                                 or not card_deployed
                             ):
+                                measure(
+                                    "wrong_slot" if observed_slot else "unverified_slot",
+                                    expected=target_slot,
+                                    observed=observed_slot,
+                                )
                                 raise DirectDeploymentError(
                                     (
                                         f"Campaign drag landed in wrong slot: {card.name}"
@@ -892,9 +1033,23 @@ def deploy_formation_direct(
                             )
                             on_progress(f"Đang chờ kiểm tra {card.name} trên toàn bàn")
                         break
-                    if _card_is_deployed(current.image, point):
+                    timing.feedback(False, 0)
+                    if (
+                        current is before
+                        or count_reader.read(current.image) != count
+                        or _card_is_deployed(current.image, point)
+                    ):
                         break
                     if drag_number < 2:
+                        retry_frame = source.latest()
+                        if (
+                            retry_frame is None
+                            or not _fresh(retry_frame, current)
+                            or count_reader.read(retry_frame.image) != count
+                        ):
+                            break
+                        current = retry_frame
+                        measure("retry", attempt=drag_number + 2, family=family)
                         refreshed_point = _available_roster_card(
                             current.image, board, group.element, card
                         )
@@ -902,9 +1057,8 @@ def deploy_formation_direct(
                             seen_cards.clear()
                             rescan = True
                             break
-                        if refreshed_point != point:
-                            point = refreshed_point
-                            card_frame = current
+                        point = refreshed_point
+                        card_frame = current
                         on_progress(f"Đang kéo lại {card.name} vào ô {placement.row}-{placement.column}")
                 if not accepted:
                     if rescan:
@@ -918,12 +1072,26 @@ def deploy_formation_direct(
                             "attempts": _diagnose_drags(drag_attempts, count_reader),
                         },
                     )
+                measure(
+                    "confirmation",
+                    confirming,
+                    family=family,
+                    identity=identity_verified,
+                    redirected=redirected,
+                    slot=[placement.row, placement.column],
+                )
+                timing.feedback(
+                    identity_verified
+                    and not redirected
+                    and drag_number == 0
+                    and timing.backend == getattr(source, "last_backend", "unknown"),
+                    response_s,
+                )
                 count += 1
                 deployed.append(card.name)
                 occupied_slots.add((placement.row, placement.column))
                 if (
                     card_cache is not None
-                    and cached != (family, card.tier)
                     and identity_verified
                     and not redirected
                 ):
@@ -945,7 +1113,9 @@ def deploy_formation_direct(
                 if direction == -1
                 else (Point(90, 650), Point(470, 650))
             )
+            scroll_started = time.perf_counter()
             current, same = _scroll_roster(source, current, controller, start, end)
+            measure("scroll", scroll_started, element=group.element, same=same)
             if same:
                 if direction == 1:
                     if final_rescan:

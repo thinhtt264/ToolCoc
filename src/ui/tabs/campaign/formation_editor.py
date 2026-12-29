@@ -275,6 +275,13 @@ def _choose_campaign_cell(self: GameToolWindow, row: int, column: int) -> None:
     actions.pack(fill="x", pady=(8, 0))
     ttk.Button(actions, text="Bỏ trống", command=lambda: apply_selection(None)).pack(side="left")
     ttk.Button(actions, text="Đóng", command=dialog.destroy).pack(side="right")
-    search.trace_add("write", refresh)
+    search_trace = search.trace_add("write", refresh)
+
+    def release_search(event: tk.Event) -> None:
+        if event.widget is dialog:
+            search.trace_remove("write", search_trace)
+            photos.clear()
+
+    dialog.bind("<Destroy>", release_search, add="+")
     refresh()
     search_entry.focus_set()

@@ -216,6 +216,7 @@ def test_adjacent_opened_items_with_a_gap_are_not_joined():
     assert _joined_cells(hsv, cells, 5, 25, 25, 50, 50) == ()
 
 
+@pytest.mark.usefixtures("collect_tk_cycles")
 def test_start_tracks_frames_and_refreshes_grid(monkeypatch):
     try:
         root = tk.Tk()

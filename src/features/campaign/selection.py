@@ -13,6 +13,8 @@ class CampaignFormationSelection:
     def __init__(self) -> None:
         self._lock = Lock()
         self._manual_enabled = False
+        self.keep_winning = False
+        self.capture_mode = "auto"
         self._stage: str | None = None
         self._recommended: FormationLookup | None = None
         self._board: CampaignMatrix | None = None
@@ -26,6 +28,18 @@ class CampaignFormationSelection:
     def manual_enabled(self, enabled: bool) -> None:
         with self._lock:
             self._manual_enabled = enabled
+
+    def can_keep_winning(
+        self, previous: str | None, chapter: int, stage: int, *, defeat: bool, boss: bool
+    ) -> bool:
+        return (
+            self.keep_winning
+            and not self.manual_enabled
+            and not defeat
+            and not boss
+            and stage > 1
+            and previous == f"{chapter}-{stage - 1}"
+        )
 
     @property
     def stage(self) -> str | None:

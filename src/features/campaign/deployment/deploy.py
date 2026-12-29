@@ -20,6 +20,7 @@ from gametool.features.campaign.deployment.recall import (
     recall_slot_reason,
 )
 from gametool.features.campaign.formations import FormationLookup
+from gametool.features.campaign.metrics import measure
 from gametool.tatari_assets import TatariReference
 
 
@@ -292,7 +293,26 @@ def _identify_roster_card(
     element: str,
     card_cache: CampaignCardCache | None = None,
 ) -> TatariReference | None:
-    """Match the portrait under its tier background using cached transparent sprites."""
+    started = time.perf_counter()
+    result = _classify(image, point, board, element, card_cache)
+    measure(
+        "recognition",
+        started,
+        element=element,
+        x=point.x,
+        y=point.y,
+        family=result.family if result else None,
+    )
+    return result
+
+
+def _classify(
+    image: np.ndarray,
+    point: Point,
+    board: CampaignBoardDetector,
+    element: str,
+    card_cache: CampaignCardCache | None,
+) -> TatariReference | None:
     # Curated portraits exclude the star row, which changes without changing the Tatari.
     verified: list[tuple[float, TatariReference]] = []
     for (family, tier), samples in board.verified_roster_templates.items():
@@ -327,14 +347,24 @@ def _identify_roster_card(
     if verified and verified[0][0] < 20 and (
         len(verified) == 1 or verified[1][0] - verified[0][0] >= 12
     ):
+        measure("verified", distance=round(verified[0][0], 2))
         return verified[0][1]
     partly_visible = point.x - 40 < 10 or point.x + 40 > image.shape[1] - 20
     if card_cache is not None and not partly_visible:
         cached = card_cache.match(image, point, "available", element)
         if cached is not None:
             for tatari, _, _, _, _ in board.templates:
-                if tatari.family.casefold() == cached[0] and tatari.tier == cached[1]:
+                if (
+                    tatari.element == element
+                    and tatari.family.casefold() == cached[0]
+                    and tatari.tier == cached[1]
+                ):
                     return tatari
+    if not partly_visible and point.y >= 46:
+        indexed = board.portraits.identify(image, point, element)
+        if indexed is not None:
+            return indexed
+    measure("fallback", element=element, edge=partly_visible)
     portrait = image[point.y - 40 : point.y + 40, point.x - 40 : point.x + 40]
     ranked: dict[str, tuple[float, TatariReference]] = {}
     for tatari, _, color, mask, _ in board.templates:
@@ -352,6 +382,7 @@ def _identify_roster_card(
     ordered = sorted(ranked.values(), reverse=True, key=lambda item: item[0])
     best = ordered[0]
     second = ordered[1] if len(ordered) > 1 else (0.0, None)
+    measure("color", score=round(best[0], 4), gap=round(best[0] - second[0], 4))
     confident_color = best[0] >= 0.5 and best[0] - second[0] >= 0.08
     if partly_visible and not confident_color:
         return None
@@ -664,7 +695,7 @@ def deploy_missing(
                 if any(float(np.mean(cv2.absdiff(portrait, seen))) < 8 for seen in seen_cards):
                     continue
                 seen_cards.append(portrait)
-                card = _identify_roster_card(current.image, point, board, group.element, card_cache)
+                card = _identify_roster_card(current.image, point, board, group.element, None)
                 if card is None or card.family.casefold() not in wanted:
                     continue
                 if not can_act(current.image):

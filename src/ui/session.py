@@ -10,9 +10,11 @@ from gametool.desktop.adapters import AdbClient
 from gametool.desktop.session import (
     check_density,
     check_resolution,
+    data_root,
     discover_ldplayer,
     pin_ldplayer,
 )
+from gametool.features.campaign.metrics import CampaignMetrics
 from gametool.observability import track_module_started
 
 if TYPE_CHECKING:
@@ -80,6 +82,15 @@ def start_checked_worker(
     module = getattr(self, "active_module", None)
     selected = getattr(self, "ldplayer_target", None)
 
+    def finish_preflight(outcome: str) -> None:
+        if module == "campaign":
+            metrics = CampaignMetrics(data_root() / "campaign/output")
+            metrics.outcome = outcome
+            self.messages.put(
+                {"event": "campaign_monitor", "saved": metrics.finish(), "run": metrics.run}
+            )
+        self.messages.put({"event": "worker_done"})
+
     def run() -> None:
         try:
             adb_path, serial, _title = discover_ldplayer()
@@ -88,11 +99,11 @@ def start_checked_worker(
             check_density(adb.display_density())
         except Exception as error:  # noqa: BLE001 - show failed preflight in the GUI
             self.messages.put({"event": "preflight_error", "reason": str(error)})
-            self.messages.put({"event": "worker_done"})
+            finish_preflight("preflight_error")
             return
         if stop_event.is_set():
             self.messages.put({"event": "stopped"})
-            self.messages.put({"event": "worker_done"})
+            finish_preflight("stopped")
             return
         if module is not None:
             track_module_started(module, scheduled=False)
@@ -102,5 +113,5 @@ def start_checked_worker(
         with pin_ldplayer(selected):
             run()
 
-    self.worker = threading.Thread(target=run_on_target, name=name, daemon=True)
+    self.worker = threading.Thread(target=run_on_target, name=name, daemon=module != "campaign")
     self.worker.start()

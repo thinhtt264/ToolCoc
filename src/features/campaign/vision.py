@@ -1,15 +1,53 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 import cv2
 import numpy as np
-from gametool.core import Frame, Point, Rect
+from gametool.core import Frame, Match, Point, Rect
+from gametool.features.campaign.metrics import measure
 from gametool.vision.common import make_close_button_detector
 from gametool.vision.templates import TemplateMatcher
 
 STAGE_SAMPLE_PATTERN = re.compile(r"stage_(\d+)-(\d+)\.png")
+
+
+class ButtonMatcher(TemplateMatcher):
+    """Try the nominal scale near the expected center, then search the full ROI."""
+
+    def match(self, image: np.ndarray) -> Match | None:
+        started = time.perf_counter()
+        roi = self.roi
+        if roi is None or image.shape[:2] != (960, 540):
+            return super().match(image)
+        primary = self.variants[len(self.variants) // 2][0]
+        height, width = primary.shape
+        x = max(roi.x, roi.center.x - width // 2 - 16)
+        y = max(roi.y, roi.center.y - height // 2 - 16)
+        region = image[
+            y : min(y + height + 32, roi.y + roi.h), x : min(x + width + 32, roi.x + roi.w)
+        ]
+        if region.shape[0] >= height and region.shape[1] >= width:
+            scores = cv2.matchTemplate(
+                cv2.cvtColor(region, cv2.COLOR_BGR2GRAY), primary, cv2.TM_CCOEFF_NORMED
+            )
+            _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
+            if score >= self.threshold:
+                measure(
+                    "button", started, roi=[roi.x, roi.y], fallback=False, score=round(score, 3)
+                )
+                return Match(score, Rect(x + dx, y + dy, width, height), len(self.variants) // 2)
+        best = self.best(image)
+        measure(
+            "button",
+            started,
+            roi=[roi.x, roi.y],
+            fallback=True,
+            score=round(best.score, 3) if best else None,
+        )
+        return best if best and best.score >= self.threshold else None
 
 
 class CampaignHomeDetector:
@@ -28,7 +66,7 @@ class CampaignHomeDetector:
 
     @staticmethod
     def _anchor(reference: np.ndarray, rect: Rect) -> TemplateMatcher:
-        return TemplateMatcher(
+        return ButtonMatcher(
             rect.crop(reference),
             (0.97, 1.0, 1.03),
             0.65,
@@ -38,10 +76,13 @@ class CampaignHomeDetector:
     def detect(self, image: np.ndarray) -> float | None:
         if image.shape[:2] != (960, 540):
             return None
-        matches = [anchor.match(image) for anchor in self.anchors[1:]]
-        if any(match is None for match in matches):
-            return None
-        return min(match.score for match in matches if match is not None)
+        scores = []
+        for anchor in self.anchors[1:]:
+            match = anchor.match(image)
+            if match is None:
+                return None
+            scores.append(match.score)
+        return min(scores)
 
     def deployment_bar_visible(self, image: np.ndarray) -> bool:
         """Recognize the two deployment controls while the Tatari count changes."""
@@ -54,13 +95,13 @@ class GameHomeBattleDetector:
     """Find the crossed swords on the game's main screen."""
 
     def __init__(self, reference_path: Path):
-        self.swords = TemplateMatcher.from_file(
+        self.swords = ButtonMatcher.from_file(
             reference_path,
             (0.75, 0.8, 0.85),
             0.8,
             roi=Rect(0, 820, 120, 140),
         )
-        self.mode_button = TemplateMatcher.from_file(
+        self.mode_button = ButtonMatcher.from_file(
             reference_path.parent / "game_home_mode.png",
             (0.97, 1.0, 1.03),
             0.8,
@@ -78,7 +119,7 @@ class CampaignAutoBattleDetector:
     """Recognize the x4 speed control shown during automatic battles."""
 
     def __init__(self, reference_path: Path):
-        self.speed_control = TemplateMatcher.from_file(
+        self.speed_control = ButtonMatcher.from_file(
             reference_path,
             (0.97, 1.0, 1.03),
             0.82,
@@ -96,7 +137,7 @@ class CampaignBossEntryDetector:
         reference = cv2.imread(str(reference_path))
         if reference is None:
             raise FileNotFoundError(reference_path)
-        self.button = TemplateMatcher(reference, (0.97, 1.0, 1.03), 0.8, roi=Rect(0, 780, 540, 125))
+        self.button = ButtonMatcher(reference, (0.97, 1.0, 1.03), 0.8, roi=Rect(0, 780, 540, 125))
 
     def detect(self, image: np.ndarray) -> Point | None:
         if image.shape[:2] != (960, 540):
@@ -114,9 +155,7 @@ class CampaignContinueDetector:
         reference = cv2.imread(str(reference_path))
         if reference is None:
             raise FileNotFoundError(reference_path)
-        self.button = TemplateMatcher(
-            reference, (0.97, 1.0, 1.03), 0.8, roi=Rect(280, 830, 260, 130)
-        )
+        self.button = ButtonMatcher(reference, (0.97, 1.0, 1.03), 0.8, roi=Rect(280, 830, 260, 130))
 
     def detect(self, image: np.ndarray) -> Point | None:
         if image.shape[:2] != (960, 540):
@@ -134,9 +173,7 @@ class CampaignRetryDetector:
         reference = cv2.imread(str(reference_path))
         if reference is None:
             raise FileNotFoundError(reference_path)
-        self.button = TemplateMatcher(
-            reference, (0.97, 1.0, 1.03), 0.8, roi=Rect(50, 760, 300, 130)
-        )
+        self.button = ButtonMatcher(reference, (0.97, 1.0, 1.03), 0.8, roi=Rect(50, 760, 300, 130))
 
     def detect(self, image: np.ndarray) -> Point | None:
         if image.shape[:2] != (960, 540):
@@ -151,26 +188,26 @@ class CampaignUnlockDetector:
     """Recognize the occasional chapter reward sequence after a campaign victory."""
 
     def __init__(self, campaign_assets: Path):
-        self.unlock = TemplateMatcher.from_file(
+        self.unlock = ButtonMatcher.from_file(
             campaign_assets / "reward_unlocked_banner.png",
             (0.97, 1.0, 1.03),
             0.85,
             roi=Rect(80, 300, 440, 350),
         )
         self.close = make_close_button_detector(campaign_assets.parent, Rect(205, 810, 130, 140))
-        self.next_banner = TemplateMatcher.from_file(
+        self.next_banner = ButtonMatcher.from_file(
             campaign_assets / "reward_next_banner.png",
             (0.97, 1.0, 1.03),
             0.7,
             roi=Rect(80, 150, 440, 500),
         )
-        self.received_banner = TemplateMatcher.from_file(
+        self.received_banner = ButtonMatcher.from_file(
             campaign_assets / "reward_received_banner.png",
             (0.97, 1.0, 1.03),
             0.8,
             roi=Rect(30, 570, 300, 190),
         )
-        self.battle = TemplateMatcher.from_file(
+        self.battle = ButtonMatcher.from_file(
             campaign_assets / "unlock_battle.png",
             (0.97, 1.0, 1.03),
             0.8,
