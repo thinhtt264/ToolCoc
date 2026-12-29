@@ -142,8 +142,9 @@ def configure_style(root: tk.Tk) -> None:
     )
     style.map(
         "Accent.TButton",
-        background=[("pressed", "#174ca7"), ("active", "#3479e8")],
-        foreground=[("disabled", "#edf2f8")],
+        background=[("disabled", "#e5ebf2"), ("pressed", "#174ca7"), ("active", "#3479e8")],
+        bordercolor=[("disabled", "#d4deea")],
+        foreground=[("disabled", "#69798e")],
     )
     style.configure(
         "Stop.TButton",
@@ -152,7 +153,12 @@ def configure_style(root: tk.Tk) -> None:
         bordercolor="#eac3c0",
         font=("Segoe UI", 10, "bold"),
     )
-    style.map("Stop.TButton", background=[("pressed", "#f9dfdc"), ("active", "#fff0ee")])
+    style.map(
+        "Stop.TButton",
+        background=[("disabled", "#e5ebf2"), ("pressed", "#f9dfdc"), ("active", "#fff0ee")],
+        bordercolor=[("disabled", "#d4deea")],
+        foreground=[("disabled", "#69798e")],
+    )
     style.configure("TNotebook", background="#f4f7fb", borderwidth=0, padding=0)
     style.configure(
         "TNotebook.Tab",

@@ -7,7 +7,9 @@ from gametool.core import Point
 from gametool.features.rally.runner import RallyObservationChanged
 from gametool.features.rally.windows import RallyWindowInput
 from gametool.ui.app import GameToolWindow
+from gametool.ui.event_pump import handle_event
 from gametool.ui.tabs import rally
+from gametool.ui.tabs.campaign import tab as campaign
 
 
 @pytest.mark.usefixtures("collect_tk_cycles")
@@ -49,18 +51,45 @@ def test_san_vang_tab_has_visible_new_badge_and_start_stop(monkeypatch, tmp_path
         root.update()
         assert window.notebook.select() == tab
         assert badge.cget("background") == "#ffffff"
-        assert window.rally_start_button.instate(["!disabled"])
-        assert window.rally_stop_button.instate(["disabled"])
+        starts = (
+            window.start_button,
+            window.fishing_start_button,
+            window.campaign_start_button,
+            window.rally_start_button,
+            window.treasure_button,
+        )
+        stops = (
+            window.stop_button,
+            window.fishing_stop_button,
+            window.campaign_stop_button,
+            window.rally_stop_button,
+        )
+        assert all(button.instate(["!disabled"]) for button in starts)
+        assert all(button.instate(["disabled"]) for button in stops)
 
         monkeypatch.setattr("gametool.ui.app.sys", SimpleNamespace(platform="win32"))
         monkeypatch.setattr(window, "_start_checked_worker", lambda *_: None)
         rally.handle_event(window, {"event": "rally_update", "message": "Đã bấm Tham gia", "joined": 2})
         window.start_rally()
         assert window.active_module == "rally"
-        assert window.rally_stop_button.instate(["!disabled"])
+        assert all(button.instate(["disabled"]) for button in starts)
+        assert [button for button in stops if button.instate(["!disabled"])] == [
+            window.rally_stop_button
+        ]
         assert window.rally_count_var.get() == "Đã bấm Tham gia: 2"
         window.stop()
         assert window.rally_control.stop_event.is_set()
+        assert all(button.instate(["disabled"]) for button in (*starts, *stops))
+        handle_event(window, {"event": "worker_done"})
+        assert all(button.instate(["!disabled"]) for button in starts)
+        assert all(button.instate(["disabled"]) for button in stops)
+
+        window.start_campaign()
+        window.stop()
+        campaign.handle_event(window, {"event": "campaign_manual_ready"})
+        assert all(button.instate(["disabled"]) for button in (*starts, *stops))
+        handle_event(window, {"event": "worker_done"})
+        assert all(button.instate(["!disabled"]) for button in starts)
     finally:
         root.destroy()
 

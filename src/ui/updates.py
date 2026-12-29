@@ -95,8 +95,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 self._set_start_buttons("disabled")
             else:
                 self._update_blocked = False
-                if self.worker is None or not self.worker.is_alive():
-                    self._set_start_buttons("normal")
+                self._refresh_start_buttons()
             prompt = f"GameTool v{manifest.app.latest_version} đã có.\n{notes}\n\nCập nhật ngay?"
             accepted = mandatory or messagebox.askyesno(
                 "Cập nhật GameTool", prompt, parent=self.root
@@ -124,8 +123,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
         case "update_current":
             self.update_button.configure(state="normal", text="Kiểm tra cập nhật")
             self._update_blocked = False
-            if self.worker is None or not self.worker.is_alive():
-                self._set_start_buttons("normal")
+            self._refresh_start_buttons()
             messagebox.showinfo(
                 "Cập nhật",
                 f"Bạn đang dùng bản mới nhất (v{event['version']})",
@@ -134,7 +132,8 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
         case "update_blocked":
             self.update_button.configure(state="normal", text="Kiểm tra cập nhật")
             self._update_blocked = True
-            self._active_control().stop_event.set()
+            if self.worker is not None:
+                self.stop()
             self._set_start_buttons("disabled")
             messagebox.showerror("GameTool tạm dừng", event["message"], parent=self.root)
         case "update_error":

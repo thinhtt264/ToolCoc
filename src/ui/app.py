@@ -98,6 +98,7 @@ class GameToolWindow:
     rally_log: ttk.Treeview
     campaign_start_button: ttk.Button
     campaign_stop_button: ttk.Button
+    treasure_button: ttk.Button
     campaign_customize_button: ttk.Button
     campaign_keep_winning: tk.BooleanVar
     campaign_capture_mode: tk.StringVar
@@ -279,7 +280,9 @@ class GameToolWindow:
         for tab, title in ((rally_tab, "Săn vàng"), (treasure_tab, "Treasure Hunt")):
             self.notebook.add(tab, text=title, image=self._new_module_badge_space, compound="right")
             self._place_new_module_badge(tab)
-        self._treasure_tracking = treasure_hunt.build(treasure_tab, lambda: self.ldplayer_target)
+        self._treasure_tracking, self.treasure_button = treasure_hunt.build(
+            treasure_tab, lambda: self.ldplayer_target, self._refresh_start_buttons
+        )
         if sys.platform == "win32":
             self._build_ldplayer_menu()
         self.notebook.bind("<<NotebookTabChanged>>", lambda _: self._on_campaign_tab(campaign_tab), add="+")
@@ -493,10 +496,12 @@ class GameToolWindow:
         )
         return True
 
+    def _refresh_start_buttons(self) -> None:
+        blocked = getattr(self, "_update_blocked", False) or self.worker is not None
+        self._set_start_buttons("disabled" if blocked else "normal")
+
     def start(self) -> None:
-        if getattr(self, "_update_blocked", False):
-            return
-        if self.worker is not None and self.worker.is_alive():
+        if self.start_button.instate(["disabled"]):
             return
         if not self.apply():
             return
@@ -509,9 +514,7 @@ class GameToolWindow:
         self._start_checked_worker(self.run_worker, "GameToolWorker", self.control.stop_event)
 
     def start_fishing(self) -> None:
-        if getattr(self, "_update_blocked", False):
-            return
-        if self.worker is not None and self.worker.is_alive():
+        if self.fishing_start_button.instate(["disabled"]):
             return
         try:
             settings = self.fishing_control.apply_options(
@@ -541,16 +544,16 @@ class GameToolWindow:
         )
 
     def start_campaign(self) -> None:
-        if getattr(self, "_update_blocked", False):
+        if self.campaign_start_button.instate(["disabled"]):
             return
         if self._campaign_waiting_for_edit and self.worker is not None and self.worker.is_alive():
             self._campaign_waiting_for_edit = False
             self._campaign_resume.set()
-            self.campaign_start_button.configure(state="disabled")
+            self.campaign_start_button.configure(text="Start", state="disabled")
             self.campaign_customize_button.configure(state="disabled")
             self.campaign_status_var.set("Đang áp dụng đội hình đã chọn...")
             return
-        if self.worker is not None and self.worker.is_alive():
+        if self.worker is not None:
             return
         if hasattr(self, "campaign_capture_mode"):
             self._campaign_editor.capture_mode = self.campaign_capture_mode.get().lower()
@@ -634,7 +637,7 @@ class GameToolWindow:
         self.root.configure(menu=menu_bar)
 
     def start_rally(self) -> None:
-        if getattr(self, "_update_blocked", False) or (self.worker and self.worker.is_alive()):
+        if self.rally_start_button.instate(["disabled"]):
             return
         if sys.platform != "win32":
             self.rally_status_var.set("Săn vàng cần Windows và LDPlayer.")

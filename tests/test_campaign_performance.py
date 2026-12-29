@@ -24,6 +24,135 @@ def runtime():
     return CampaignRuntime(Path("assets"))
 
 
+@pytest.mark.parametrize(
+    ("fixture", "x", "count"),
+    [
+        ("63-61_grass", 240, 8),
+        ("64-20_lightning", 360, 0),
+        ("64-20_water", 120, 13),
+    ],
+)
+def test_element_ring_accepts_real_gold_animation(runtime, fixture, x, count):
+    from gametool.features.campaign.deployment.direct import _selected_elements
+
+    image = cv2.imread(f"tests/fixtures/campaign_{fixture}_selected.png")
+    assert runtime.count.read(image) == count
+    assert _selected_elements(image) == (x,)
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    assert ok and _selected_elements(cv2.imdecode(encoded, cv2.IMREAD_COLOR)) == (x,)
+
+
+def test_filter_rejects_flashes_overlays_and_competing_rings():
+    from gametool.features.campaign.deployment.direct import _element_filter_selected
+
+    image = np.zeros((960, 540, 3), np.uint8)
+    cv2.ellipse(image, (120, 835), (26, 26), 0, 0, 180, (0, 210, 255), 5)
+    assert not _element_filter_selected(image, 120)
+    image[806:865, 91:150] = 255
+    assert not _element_filter_selected(image, 120)
+    image.fill(0)
+    cv2.circle(image, (120, 835), 26, (255, 255, 255), 3)
+    assert _element_filter_selected(image, 120)
+    cv2.circle(image, (240, 835), 26, (0, 210, 255), 3)
+    assert not _element_filter_selected(image, 120)
+    assert not _element_filter_selected(image, 240)
+
+
+@pytest.mark.parametrize("reselect", [False, True])
+def test_filter_recovery_preserves_count_and_waits_for_roster(reselect, monkeypatch, runtime):
+    from gametool.features.campaign.deployment import direct
+
+    water = cv2.imread("tests/fixtures/campaign_64-20_water_selected.png")
+    grass = cv2.imread("tests/fixtures/campaign_63-61_grass_selected.png")
+    wrong = water.copy()
+    wrong[595:865] = grass[595:865]
+    stale = wrong.copy()
+    stale[806:865] = water[806:865]
+    images = [wrong, wrong, stale, water] if reselect else [water]
+    frames = iter(Frame(image, 0, i + 1) for i, image in enumerate(images))
+    taps = []
+    monkeypatch.setattr(direct.time, "sleep", lambda _: None)
+    result = direct._recover_filter(
+        SimpleNamespace(latest=lambda: next(frames)), SimpleNamespace(tap=taps.append),
+        Frame(wrong, 0, 0), 120, 13, runtime.count, lambda: False,
+    )
+    assert result.image is water
+    assert taps == ([Point(120, 835)] if reselect else [])
+
+
+def test_filter_recovery_stops_on_count_change_or_stop(runtime):
+    from gametool.features.campaign.deployment import direct
+
+    image = cv2.imread("tests/fixtures/campaign_64-20_water_selected.png")
+    args = (
+        SimpleNamespace(latest=lambda: Frame(image, 0, 2)),
+        SimpleNamespace(tap=lambda _: pytest.fail("unexpected tap")),
+        Frame(image, 0, 1), 120, 12, runtime.count,
+    )
+    with pytest.raises(direct.DirectDeploymentError, match="count changed"):
+        direct._recover_filter(*args, lambda: False)
+    with pytest.raises(InterruptedError):
+        direct._recover_filter(*args, lambda: True)
+
+
+def test_filter_recovery_accepts_return_to_confirmed_roster_after_overlapping_rings(runtime):
+    from gametool.features.campaign.deployment import direct
+
+    water = cv2.imread("tests/fixtures/campaign_64-20_water_selected.png")
+    overlap = water.copy()
+    cv2.circle(overlap, (240, 835), 26, (255, 255, 255), 3)
+    assert direct._selected_elements(overlap) == (120, 240)
+    result = direct._recover_filter(
+        SimpleNamespace(latest=lambda: Frame(water, 0, 3)),
+        SimpleNamespace(tap=lambda _: pytest.fail("unexpected tap")),
+        Frame(overlap, 0, 2), 120, 13, runtime.count, lambda: False, Frame(water, 0, 1),
+    )
+    assert result.image is water
+
+
+@pytest.mark.parametrize("late_success", [True, False])
+def test_short_retry_requires_consecutive_fresh_frames(monkeypatch, late_success):
+    from gametool.features.campaign.deployment import direct
+
+    image = cv2.imread("tests/fixtures/campaign_64-20_lightning_selected.png")
+    clock = [10.0]
+    frames = iter((10.1, 10.61, 10.62, 10.62, 10.64, 10.65, 10.66))
+    timing = DragTiming()
+    timing.select("wgc")
+
+    def latest():
+        clock[0] = next(frames)
+        return Frame(image, clock[0], 1)
+
+    monkeypatch.setattr(direct.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(direct.time, "sleep", lambda _: None)
+    current, accepted, stable_miss = direct._wait_for_drag_count(
+        SimpleNamespace(latest=latest, last_backend="wgc"),
+        SimpleNamespace(read=lambda _: int(late_success and clock[0] >= 10.66)),
+        0, Frame(image, 9.9, 0), Point(55, 645), 360, timing, lambda: False,
+    )
+    assert current.timestamp == 10.66
+    assert accepted is late_success
+    assert stable_miss is not late_success
+
+
+def test_confirmed_miss_uses_short_retry_then_restores_speed():
+    timing = DragTiming()
+    timing.select("wgc")
+    assert timing.miss_check_s == pytest.approx(0.6)
+    timing.feedback(True, 0.4)
+    assert timing.miss_check_s == pytest.approx(1.2)
+    timing.feedback(False, 1.25, missed=True, stable_miss=True)
+    assert (timing.duration_ms, timing.hold_ms) == (150, 200)
+    timing.feedback(False, 0.1)
+    for _ in range(2):
+        timing.feedback(True, 0.12)
+    assert timing.duration_ms == 0
+    timing.feedback(False, 0.7, missed=True, stable_miss=True)
+    timing.feedback(False, 0.7, missed=True, stable_miss=True)
+    assert (timing.duration_ms, timing.hold_ms) == (900, 200)
+
+
 def test_index_reuses_catalog_and_falls_back_on_weak_evidence(runtime, monkeypatch):
     image = cv2.imread("tests/campaign_captures/roster_31_66_rockwu.png")
     point = Point(144, 645)

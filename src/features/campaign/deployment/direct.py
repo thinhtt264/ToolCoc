@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -17,6 +18,7 @@ from gametool.features.campaign.deployment.deploy import (
     _identify_roster_card,
     _new_slot,
     _roster_feature_matcher,
+    _same_roster,
     _scroll_roster,
     _visible_cards,
     _wait_for_roster,
@@ -50,6 +52,8 @@ class DragTiming:
     minimum_hold_ms: int = 80
     recovery: bool = False
     paced: bool = False
+    response_s: float = 0.2
+    quick_retry: bool = False
 
     def select(self, backend: str) -> None:
         if self.backend != backend:
@@ -58,12 +62,14 @@ class DragTiming:
             self.minimum_hold_ms = 80
             self.recovery = False
             self.paced = False
+            self.response_s = 0.2
+            self.quick_retry = False
 
     @property
     def duration_ms(self) -> int:
         if self.backend == "wgc":
             if self.recovery:
-                return 900
+                return 150 if self.quick_retry else 900
             return 150 if self.paced else 0
         return 900 - 100 * min(3, self.successes // 2)
 
@@ -73,8 +79,15 @@ class DragTiming:
             return 200
         return max(self.minimum_hold_ms, 140 - 20 * (self.successes // 2))
 
-    def feedback(self, verified: bool, latency: float, *, missed: bool = False) -> None:
+    @property
+    def miss_check_s(self) -> float:
+        return min(1.5, max(0.6, 3 * self.response_s))
+
+    def feedback(
+        self, verified: bool, latency: float, *, missed: bool = False, stable_miss: bool = False
+    ) -> None:
         if missed and self.backend == "wgc":
+            self.quick_retry = not self.recovery and stable_miss
             if self.hold_ms >= 140:
                 self.paced = True
             self.minimum_hold_ms = min(200, self.hold_ms + 20)
@@ -82,8 +95,13 @@ class DragTiming:
             self.successes = 0
             return
         self.recovery = False
+        if verified:
+            self.response_s = max(latency, 0.75 * self.response_s + 0.25 * latency)
         if verified and latency < 0.45:
             self.successes += 1
+            if self.successes == 2 and self.paced:
+                self.paced = False
+                self.minimum_hold_ms = 140
         else:
             self.successes = 0
 
@@ -264,7 +282,7 @@ def _available_roster_card(
     card: TatariReference,
 ) -> Point | None:
     for point in _visible_cards(image):
-        if _card_is_deployed(image, point):
+        if not _fully_visible(image, point) or _card_is_deployed(image, point):
             continue
         found = _identify_roster_card(image, point, board, element, None)
         if found is not None and (found.name, found.tier) == (card.name, card.tier):
@@ -563,16 +581,45 @@ def should_rebuild_formation(
     return deployed is None or deployed != proposed
 
 
-def _element_filter_selected(image: np.ndarray, x: int) -> bool:
-    if image.shape[:2] != (960, 540):
-        return False
-    patch = image[806:865, x - 29 : x + 30]
-    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
-    saturation = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)[:, :, 1]
+def _fully_visible(image: np.ndarray, point: Point) -> bool:
+    return 50 <= point.x <= int(image.shape[1]) - 60
+
+
+@lru_cache(maxsize=1)
+def _filter_regions() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     yy, xx = np.ogrid[-29:30, -29:30]
     radius = xx * xx + yy * yy
     ring = (radius >= 23 * 23) & (radius <= 29 * 29)
-    return int(np.count_nonzero((gray > 200) & (saturation < 80) & ring)) >= 300
+    sectors = ((np.arctan2(yy, xx) * 4 / np.pi + 4).astype(int) % 8)[ring]
+    return ring, sectors, radius >= 30 * 30
+
+
+def _selected_elements(image: np.ndarray) -> tuple[int, ...]:
+    if image.shape[:2] != (960, 540):
+        return ()
+    ring, sectors, outside = _filter_regions()
+    strip = image[806:865, 91:390]
+    hue, saturation, value = cv2.split(cv2.cvtColor(strip, cv2.COLOR_BGR2HSV))
+    white = (cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY) > 200) & (saturation < 80)
+    gold = (hue >= 15) & (hue <= 38) & (saturation >= 80) & (value >= 185)
+    highlight = white | gold
+    selected = []
+    for x in (120, 180, 240, 300, 360):
+        left = x - 120
+        patch = highlight[:, left : left + 59]
+        pixels = patch[ring]
+        # The selected ring pulses between white and gold. Reject a flash or solid overlay.
+        if (
+            np.count_nonzero(pixels) >= 300
+            and np.count_nonzero(patch[outside]) < 200
+            and np.bincount(sectors[pixels], minlength=8).min() >= 12
+        ):
+            selected.append(x)
+    return tuple(selected)
+
+
+def _element_filter_selected(image: np.ndarray, x: int) -> bool:
+    return _selected_elements(image) == (x,)
 
 
 def _wait_for_element_filter(
@@ -592,13 +639,7 @@ def _wait_for_element_filter(
         frame = source.latest()
         if frame is not None:
             selected = _element_filter_selected(frame.image, x)
-            changed = float(
-                np.mean(
-                    cv2.absdiff(
-                        before.image[595:795, 10:470], frame.image[595:795, 10:470]
-                    )
-                )
-            ) >= 3
+            changed = not _same_roster(before.image, frame.image)
             if selected and (already_selected or changed):
                 return _wait_for_roster(source, frame)
             if not selected and time.monotonic() >= next_retry:
@@ -606,6 +647,119 @@ def _wait_for_element_filter(
                 next_retry = time.monotonic() + 1
         time.sleep(0.05)
     raise RuntimeError("Campaign element filter did not switch")
+
+
+def _recover_filter(
+    source: FrameSource,
+    controller: InputController,
+    frame: Frame,
+    x: int,
+    count: int,
+    reader: CampaignDeploymentCountReader,
+    should_stop: Callable[[], bool],
+    confirmed: Frame | None = None,
+) -> Frame:
+    """Recover the selected tab without recalling cards already placed."""
+    started = time.monotonic()
+    last = frame
+    prior = _selected_elements(frame.image)
+    previous_roster = confirmed.image if confirmed is not None else None
+    tapped = False
+    for poll in range(32):
+        if should_stop():
+            raise InterruptedError("Campaign deployment stopped")
+        if time.monotonic() - started >= 2:
+            break
+        fresh = source.latest()
+        if fresh is None or not _fresh(fresh, last):
+            time.sleep(0.03)
+            continue
+        last = fresh
+        observed = reader.read(fresh.image)
+        if observed is None:
+            continue
+        if observed != count:
+            raise DirectDeploymentError(
+                "Campaign count changed during filter recovery", fresh,
+                {"expected_count": count, "observed_count": observed},
+            )
+        selected = _selected_elements(fresh.image)
+        if selected == (x,):
+            unchanged = previous_roster is not None and _same_roster(previous_roster, fresh.image)
+            ready = not prior or unchanged or not _same_roster(frame.image, fresh.image)
+            if ready and _visible_cards(fresh.image):
+                measure("filter_recovery", result="reselected" if tapped else "rechecked")
+                return fresh
+        elif not tapped and poll >= 1 and len(selected) <= 1 and _visible_cards(fresh.image):
+            controller.tap(Point(x, 835))
+            tapped = True
+        time.sleep(0.03)
+    measure("filter_recovery", result="unconfirmed")
+    raise DirectDeploymentError(
+        "Campaign element filter unconfirmed", last,
+        {"expected_filter_x": x, "expected_count": count, "reselected": tapped},
+    )
+
+
+def _wait_for_drag_count(
+    source: FrameSource,
+    reader: CampaignDeploymentCountReader,
+    count: int,
+    before: Frame,
+    point: Point,
+    filter_x: int,
+    timing: DragTiming,
+    should_stop: Callable[[], bool],
+) -> tuple[Frame, bool, bool]:
+    """Return early only with fresh evidence of a placement or a stable, untouched card."""
+    started = time.perf_counter()
+    returned = time.monotonic()
+    current = before
+    accepted = False
+    unchanged = 0
+    polls = 0
+    while polls < 240 and time.monotonic() - returned < 1.8:
+        if should_stop():
+            raise InterruptedError("Campaign deployment stopped")
+        polls += 1
+        frame = source.latest()
+        if (
+            frame is None
+            or not _fresh(frame, current)
+            or (frame.timestamp and frame.timestamp < returned)
+        ):
+            unchanged = 0
+            time.sleep(0.03)
+            continue
+        current = frame
+        observed = reader.read(frame.image)
+        if observed == count + 1:
+            accepted = True
+            break
+        if (
+            timing.backend == "wgc"
+            and getattr(source, "last_backend", None) == "wgc"
+            and frame.timestamp >= returned + timing.miss_check_s
+            and observed == count
+            and _same_card(before.image, frame.image, point)
+            and _element_filter_selected(frame.image, filter_x)
+            and not _card_is_deployed(frame.image, point)
+        ):
+            unchanged += 1
+            if unchanged >= 3:
+                break
+        else:
+            unchanged = 0
+        if not frame.timestamp and polls >= 12:
+            break
+        if timing.backend != "wgc":
+            time.sleep(0.03)
+    stable_miss = unchanged >= 3
+    measure(
+        "count_wait", started, polls=polls, accepted=accepted, expected=count + 1,
+        stable_miss=stable_miss, miss_check_ms=round(timing.miss_check_s * 1000),
+    )
+    return current, accepted, stable_miss
 
 
 def _wait_for_deployment_layout(
@@ -738,6 +892,7 @@ def deploy_formation_direct(
                 {"expected_count": count, "observed_count": observed_count},
             )
         seen_cards: list[np.ndarray] = []
+        confirmed_filter = current
         direction = -1
         final_rescan = False
         for _ in range(160):
@@ -759,6 +914,18 @@ def deploy_formation_direct(
                     current,
                     {"expected_count": count, "observed_count": observed_count},
                 )
+            selected = _selected_elements(current.image)
+            if selected == (filter_x,):
+                confirmed_filter = current
+            elif selected or not _same_roster(confirmed_filter.image, current.image):
+                confirmed_filter = _recover_filter(
+                    source, controller, current, filter_x, count, count_reader, should_stop,
+                    confirmed_filter,
+                )
+                seen_cards.clear()
+                direction = -1
+                final_rescan = False
+                continue
             board.portraits.native = (
                 (current.image, current.roster_strip) if current.roster_strip is not None else None
             )
@@ -770,6 +937,9 @@ def deploy_formation_direct(
             placed = False
             rescan = False
             for point in cards:
+                if not _fully_visible(current.image, point):
+                    measure("edge_deferred", element=group.element, x=point.x)
+                    continue
                 if _card_is_deployed(current.image, point):
                     continue
                 portrait = cv2.resize(
@@ -877,14 +1047,26 @@ def deploy_formation_direct(
                         raise InterruptedError("Campaign deployment stopped")
                     timing.select(getattr(source, "last_backend", "unknown"))
                     age = time.monotonic() - before.timestamp if before.timestamp else 0
-                    if count_reader.read(before.image) != count or _card_is_deployed(
-                        before.image, point
-                    ):
+                    if count_reader.read(before.image) != count:
                         raise DirectDeploymentError(
                             "Campaign count changed or card unavailable", before, {}
                         )
-                    if not _element_filter_selected(before.image, filter_x):
-                        raise DirectDeploymentError("Campaign element filter changed", before, {})
+                    selected = _selected_elements(before.image)
+                    if selected != (filter_x,):
+                        if not selected and _same_roster(confirmed_filter.image, before.image):
+                            measure("filter_recovery", result="stable_roster")
+                        else:
+                            confirmed_filter = _recover_filter(
+                                source, controller, before, filter_x, count, count_reader,
+                                should_stop, confirmed_filter,
+                            )
+                            seen_cards.clear()
+                            direction = -1
+                            final_rescan = False
+                            rescan = True
+                            break
+                    if _card_is_deployed(before.image, point):
+                        raise DirectDeploymentError("Campaign card unavailable", before, {})
                     if age > 1.5:
                         seen_cards.clear()
                         rescan = True
@@ -908,37 +1090,11 @@ def deploy_formation_direct(
                         attempt=drag_number + 1,
                         age_ms=round(age * 1000),
                     )
-                    returned = time.monotonic()
                     confirming = time.perf_counter()
-                    for poll in range(60):
-                        if should_stop():
-                            raise InterruptedError("Campaign deployment stopped")
-                        if poll and time.perf_counter() - confirming >= 1.8:
-                            break
-                        next_frame = source.latest()
-                        if (
-                            next_frame is None
-                            or not _fresh(next_frame, current)
-                            or (next_frame.timestamp and next_frame.timestamp < returned)
-                        ):
-                            time.sleep(0.03)
-                            continue
-                        current = next_frame
-                        if count_reader.read(current.image) == count + 1:
-                            accepted = True
-                            break
-                        if not next_frame.timestamp and poll >= 11:
-                            break
-                        if timing.backend != "wgc":
-                            time.sleep(0.03)
-                    response_s = time.perf_counter() - confirming
-                    measure(
-                        "count_wait",
-                        confirming,
-                        polls=poll + 1,
-                        accepted=accepted,
-                        expected=count + 1,
+                    current, accepted, stable_miss = _wait_for_drag_count(
+                        source, count_reader, count, before, point, filter_x, timing, should_stop
                     )
+                    response_s = time.perf_counter() - confirming
                     drag_attempts.append(
                         (
                             card.name,
@@ -1109,7 +1265,7 @@ def deploy_formation_direct(
                             )
                             on_progress(f"Đang chờ kiểm tra {card.name} trên toàn bàn")
                         break
-                    timing.feedback(False, 0, missed=True)
+                    timing.feedback(False, response_s, missed=True, stable_miss=stable_miss)
                     offsets.missed(grid, offset)
                     if (
                         current is before

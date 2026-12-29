@@ -74,9 +74,9 @@ def _toggle_campaign_manual(self: GameToolWindow) -> None:
         )
     elif self._campaign_waiting_for_edit:
         self.campaign_status_var.set(
-            "Chọn Tatari trên bảng rồi bấm Start để tiếp tục."
+            "Chọn Tatari trên bảng rồi bấm Tiếp tục."
             if enabled
-            else "Đã chọn đội hình đề xuất. Bấm Start để tiếp tục."
+            else "Đã chọn đội hình đề xuất. Bấm Tiếp tục."
         )
     self._render_campaign_board()
 

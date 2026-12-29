@@ -172,10 +172,12 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
             for error in event["errors"]:
                 self.append_log("Nguồn lỗi", error, module="campaign")
         case "campaign_manual_ready":
+            if self.campaign_control.stop_event.is_set() or getattr(self, "_update_blocked", False):
+                return True
             self._campaign_waiting_for_edit = True
-            self.campaign_start_button.configure(state="normal")
+            self.campaign_start_button.configure(text="Tiếp tục", state="normal")
             self.campaign_customize_button.configure(state="normal")
-            self.campaign_status_var.set("Chọn Tatari trên bảng rồi bấm Start để tiếp tục.")
+            self.campaign_status_var.set("Chọn Tatari trên bảng rồi bấm Tiếp tục.")
         case "campaign_deploy_progress":
             self.campaign_status_var.set(event["message"])
             self.append_log("Triển khai", event["message"], module="campaign")

@@ -712,6 +712,60 @@ def test_verified_drag_uses_fresh_frames_without_reidentifying_card(monkeypatch)
     assert not waits
 
 
+def test_direct_deploy_recovers_changed_filter_without_recalling_first_card(monkeypatch):
+    from gametool.features.campaign.deployment import direct
+
+    frame, lookup, source, controller, board, reader, count, actions = _single_pandaroot_game()
+    rows = [list(row) for row in lookup.formation.board]
+    rows[2][2] = next(t for t, *_ in board.templates if t.name == "Snapshade")
+    lookup = replace(lookup, formation=replace(lookup.formation, board=tuple(map(tuple, rows))))
+    wrong = cv2.imread(str(Path(__file__).parent / "fixtures/campaign_64-20_water_selected.png"))
+    latest = source.latest
+    reads = 0
+
+    def changed_filter():
+        nonlocal reads
+        current = latest()
+        if count[0] == 1:
+            reads += 1
+            if reads >= 2 and actions.count(("tap", Point(240, 835))) < 2:
+                changed = current.image.copy()
+                changed[595:865] = wrong[595:865]
+                return replace(current, image=changed)
+        return current
+
+    source.latest = changed_filter
+    monkeypatch.setattr(direct, "RECALL_STABILITY_INTERVAL_S", 0)
+    outcome = direct.deploy_formation_direct(frame, lookup, source, controller, board, reader)
+    assert outcome.deployed == ("Pandaroot", "Snapshade")
+    assert count[0] == 2
+    assert actions.count(("tap", Point(505, 443))) == 1
+    assert actions.count(("tap", Point(240, 835))) == 2
+    assert [a[0] for a in actions].count("drag") == 2
+
+
+def test_direct_deploy_scrolls_before_using_clipped_card(monkeypatch):
+    from gametool.features.campaign.deployment import direct
+
+    frame, lookup, source, controller, board, reader, _, actions = _single_pandaroot_game()
+    scrolled = False
+
+    def scroll(_source, current, _controller, start, end):
+        nonlocal scrolled
+        assert start.x > end.x and not scrolled
+        scrolled = True
+        return current, False
+
+    monkeypatch.setattr(direct, "RECALL_STABILITY_INTERVAL_S", 0)
+    monkeypatch.setattr(direct, "_scroll_roster", scroll)
+    monkeypatch.setattr(
+        direct, "_visible_cards", lambda _: (Point(276 if scrolled else 499, 645),)
+    )
+    outcome = direct.deploy_formation_direct(frame, lookup, source, controller, board, reader)
+    assert scrolled and outcome.deployed == ("Pandaroot",)
+    assert [a[1] for a in actions if a[0] == "drag"] == [Point(276, 645)]
+
+
 def test_direct_deploy_recalls_all_and_drags_matching_roster_card_into_target():
     from gametool.features.campaign.deployment.direct import deploy_formation_direct
 

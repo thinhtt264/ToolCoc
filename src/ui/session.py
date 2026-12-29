@@ -47,6 +47,11 @@ def active_status(self: GameToolWindow) -> tk.StringVar:
 
 
 def set_start_buttons(self: GameToolWindow, state: str) -> None:
+    if hasattr(self, "treasure_button"):
+        if self._treasure_tracking():
+            state = "disabled"
+        else:
+            self.treasure_button.configure(state=state)
     self.start_button.configure(state=state)
     if hasattr(self, "fishing_start_button"):
         self.fishing_start_button.configure(state=state)
@@ -68,7 +73,7 @@ def stop(self: GameToolWindow) -> None:
         if getattr(self, "_campaign_waiting_for_edit", False):
             self._campaign_resume.set()
             self._campaign_waiting_for_edit = False
-            self.campaign_start_button.configure(state="disabled")
+            self.campaign_start_button.configure(text="Start", state="disabled")
     else:
         stop_button = self.stop_button
     stop_button.configure(state="disabled")

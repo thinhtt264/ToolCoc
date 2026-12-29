@@ -16,8 +16,10 @@ from gametool.features.treasure_hunt.vision import BoardObservation
 
 
 def build(
-    tab: ttk.Frame, get_target: Callable[[], LdWindow | None] = lambda: None
-) -> Callable[[], bool]:
+    tab: ttk.Frame,
+    get_target: Callable[[], LdWindow | None] = lambda: None,
+    on_tracking_changed: Callable[[], None] = lambda: None,
+) -> tuple[Callable[[], bool], ttk.Button]:
     controls = ttk.Frame(tab)
     controls.pack(fill="x")
     ttk.Label(controls, text="Màn").pack(side="left")
@@ -355,7 +357,8 @@ def build(
         observation = None
         recovering = False
         job = None
-        toggle.configure(text="Bắt đầu")
+        toggle.configure(text="Bắt đầu", style="Accent.TButton")
+        on_tracking_changed()
         stage_picker.configure(state="readonly")
         if not manual:
             stage_picker.set("Tự động")
@@ -471,7 +474,8 @@ def build(
         active = True
         stage_picker.configure(state="disabled")
         set_picker.configure(state="disabled")
-        toggle.configure(text="Dừng")
+        toggle.configure(text="Dừng", style="Stop.TButton")
+        on_tracking_changed()
         status.configure(text="Đang tìm bảng đào trên LDPlayer…")
         selected = get_target()
 
@@ -494,7 +498,7 @@ def build(
                 tab.after_cancel(poll_id)
             executor.shutdown(wait=False, cancel_futures=True)
 
-    toggle = ttk.Button(controls, text="Bắt đầu", command=toggle_tracking)
+    toggle = ttk.Button(controls, text="Bắt đầu", command=toggle_tracking, style="Accent.TButton")
     toggle.pack(side="left", padx=(8, 0))
     stage_picker.bind("<<ComboboxSelected>>", show_stage)
     set_picker.bind("<<ComboboxSelected>>", show_set)
@@ -502,6 +506,6 @@ def build(
     show_stage()
 
     def is_tracking() -> bool:
-        return capture is not None and capture.is_alive()
+        return active
 
-    return is_tracking
+    return is_tracking, toggle

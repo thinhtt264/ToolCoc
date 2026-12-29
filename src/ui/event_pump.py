@@ -97,9 +97,8 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
             self._active_status().set("Không thể bắt đầu: " + event["reason"])
             self.append_log("Kiểm tra LDPlayer", event["reason"])
         case "worker_done":
-            self._set_start_buttons(
-                "disabled" if getattr(self, "_update_blocked", False) else "normal"
-            )
+            self.worker = None
+            self._refresh_start_buttons()
             self.stop_button.configure(state="disabled")
             if hasattr(self, "fishing_stop_button"):
                 self.fishing_stop_button.configure(state="disabled")
@@ -107,6 +106,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 self.rally_stop_button.configure(state="disabled")
             if hasattr(self, "campaign_stop_button"):
                 self.campaign_stop_button.configure(state="disabled")
+                self.campaign_start_button.configure(text="Start")
             if hasattr(self, "campaign_customize_button"):
                 self.campaign_customize_button.configure(state="normal")
             self._campaign_waiting_for_edit = False
