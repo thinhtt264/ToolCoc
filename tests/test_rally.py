@@ -15,15 +15,15 @@ from gametool.features.rally.vision import RallyTarget, RallyVision
 
 
 class Harness:
-    def __init__(self, progress=None):
-        self.now = 0.0
+    def __init__(self, progress=None, start=0.0):
+        self.now = start
         self.index = 0
         self.scene = "map"
         self.confirm = None
         self.map_tile = None
         self.targets = ()
         self.outcome = "unknown"
-        self.signature = b"before"
+        self.signature = ((194, b"before"),)
         self.taps: list[tuple[float, Point]] = []
         self.swipes = []
         self.backs = []
@@ -414,7 +414,7 @@ def test_eighth_swipe_revealed_rally_is_processed_before_leaving():
     h.frame(1.81)
     assert len(h.swipes) == 1
     h.runner.swipes = 8
-    h.signature = b"after!"
+    h.signature = ((194, b"after!"),)
     h.targets = (target(500, 80),)
     h.frame(1.9)
     h.frame(2.2)
@@ -640,3 +640,269 @@ def test_source_change_after_recognition_blocks_send_until_new_observations():
     assert not h.taps
     h.frame(0.8)
     assert h.taps == [(0.8, Point(240, 312))]
+
+
+def test_long_list_keeps_scanning_and_only_closes_after_two_settled_swipes():
+    h = Harness()
+    h.runner.entered = True
+    for i in range(300):
+        page = min(len(h.swipes), 12)
+        h.signature = ((194, bytes([page * 15] * 16)),)
+        if page == 12:
+            h.targets = (target(400, 75),)
+            h.outcome = "joined"
+        h.frame(i * 0.2, "list")
+        if h.runner.navigation:
+            break
+    assert h.runner.progress.joined == 1
+    assert len(h.swipes) == 14
+    assert h.swipes[-2][0].x != h.swipes[-1][0].x
+    assert [p for _, p in h.taps] == [h.targets[0].point, Point(30, 900)]
+    assert h.runner.navigation.action == "close_list"
+
+
+def test_bounce_and_dropped_swipe_do_not_end_scan_when_retry_moves():
+    h = Harness()
+    h.runner.entered = True
+    for i in range(50):
+        h.signature = ((240 if i == 12 else 194, b"before"),)
+        if len(h.swipes) >= 2:
+            h.signature = ((194, b"after!"),)
+        h.frame(i * 0.2, "list")
+        if len(h.swipes) == 3:
+            break
+    assert len(h.swipes) == 3
+    assert h.runner.scroll_recheck is None
+    assert not h.taps
+
+
+def test_same_owner_new_countdown_can_join_even_while_previous_id_is_live():
+    from dataclasses import replace
+
+    h = Harness()
+    h.runner.entered = True
+    first = replace(target(500, 90, (2, 4)), expires_at=100)
+    h.targets = (first,)
+    h.frame(0, "list")
+    h.frame(0.4)
+    h.outcome = "joined"
+    h.frame(0.5)
+    h.frame(0.9)
+    assert h.runner.progress.joined == 1
+
+    resumed = Harness(h.runner.progress)
+    resumed.runner.entered = True
+    moved = replace(target(280, 90, (1, 4)), expires_at=101)
+    other = replace(target(580, 90, (1, 4)), expires_at=275)
+    resumed.targets = (moved, other)
+    resumed.frame(2, "list")
+    resumed.frame(2.5)
+    assert resumed.taps == [(2.5, other.point)]
+    assert len(resumed.runner.progress.submitted) == 2
+
+
+def test_missing_clock_does_not_unlock_sent_row_and_expired_ids_are_pruned():
+    from dataclasses import replace
+
+    h = Harness()
+    h.runner.entered = True
+    button = target(500, 90)
+    h.targets = (replace(button, expires_at=5),)
+    h.frame(0, "list")
+    h.frame(0.4)
+    h.outcome = "joined"
+    h.frame(0.6)
+    h.frame(1)
+    h.targets = (button,)
+    h.frame(1.5)
+    h.frame(2)
+    assert len(h.taps) == 1
+    h.targets = (replace(button, expires_at=5),)
+    h.frame(5.1)
+    h.frame(5.6)
+    assert not h.runner.progress.submitted
+    assert len(h.taps) == 1
+
+
+def test_delayed_join_behind_results_waits_for_confirmation_before_back():
+    h = Harness()
+    card, button = target(300, 30), target(875, 90)
+    open_rally(h, card, "detail", button)
+    h.outcome = "delayed"
+    for i in range(1, 14):
+        h.frame(i)
+    assert [p for _, p in h.taps] == [card.point, button.point]
+    h.outcome = "joined"
+    h.frame(13.2)
+    h.frame(13.6)
+    assert h.runner.progress.joined == 1
+    assert h.taps[-1] == (13.6, Point(30, 900))
+    assert not any(e.kind == "unconfirmed" for e in h.events)
+
+
+def test_delayed_join_timeout_is_bounded_and_never_replays_join():
+    h = Harness()
+    card, button = target(300, 30), target(875, 90)
+    open_rally(h, card, "detail", button)
+    h.outcome = "delayed"
+    for i in range(1, 18):
+        h.frame(i)
+    assert [p for _, p in h.taps] == [card.point, button.point, Point(30, 900)]
+    assert sum(e.kind == "unconfirmed" for e in h.events) == 1
+
+
+def test_collection_popup_closes_once_and_resumes_chat():
+    h = Harness()
+    h.frame(0, "chat")
+    h.frame(0.4)
+    h.map_tile = ("collection", Point(270, 919))
+    for i in range(1, 5):
+        h.frame(i, "unknown")
+    h.map_tile = None
+    for i in range(5, 8):
+        h.frame(i, "chat")
+    assert h.taps == [(2, Point(270, 919))]
+    assert h.runner.screen == "chat"
+    assert not h.runner.finished
+
+
+def test_closing_stuck_detail_relocates_back_only_once_after_capture_switch():
+    h = Harness()
+    h.runner.source.last_backend = "wgc"
+    open_rally(h, target(300, 30), "detail", target(875, 70))
+    h.outcome = "joined"
+    h.frame(1)
+    h.frame(1.4)
+    for i in range(2, 10):
+        h.frame(i)
+    assert h.taps[-1] == (1.4, Point(30, 900))
+    h.runner.source.last_backend = "adb"
+    h.vision.nav_point = lambda frame, action: Point(45, 910)
+    h.frame(9.5)
+    assert len(h.taps) == 3
+    h.frame(10.1)
+    assert h.taps[-1] == (10.1, Point(45, 910))
+    for i in range(11, 20):
+        h.frame(i)
+    assert len(h.taps) == 4
+    assert h.events[-1].kind == "paused"
+
+
+def test_unknown_countdown_still_allows_a_provably_later_rally():
+    from dataclasses import replace
+
+    h = Harness()
+    h.runner.entered = True
+    button = target(500, 90)
+    h.targets = (button,)
+    h.frame(0, "list")
+    h.frame(0.4)
+    h.outcome = "joined"
+    h.frame(0.6)
+    h.frame(1)
+    h.targets = (replace(button, expires_at=240),)
+    h.frame(1.5)
+    h.frame(2)
+    assert len(h.taps) == 1
+    h.targets = (replace(button, expires_at=310),)
+    h.frame(11)
+    h.frame(11.5)
+    assert len(h.taps) == 2
+
+
+def test_runner_scans_repeating_list_layout_with_real_row_detection():
+    from pathlib import Path
+
+    import cv2
+    from gametool.vision.templates import FrameNormalizer
+
+    root = Path(__file__).resolve().parents[1]
+    photo = cv2.imread(str(root / "tests/fixtures/rally/list.jpg"))
+    base, _ = FrameNormalizer().normalize_with_viewport(photo, Rect(1, 40, 556, 989))
+    button = cv2.imread(str(root / "assets/common/btn_join.png"))
+    button = cv2.resize(button, None, fx=0.6, fy=0.6)
+    height, width = button.shape[:2]
+    h = Harness()
+    h.runner.entered = True
+    h.runner.vision = RallyVision(root / "assets")
+    # Simulate successive pages with the same thumbnails and different owners.
+    # Only the twelfth page reached by swiping contains an available row.
+    for index in range(1, 110):
+        h.now = index * 0.5
+        page = min(len(h.swipes), 12)
+        image = base.copy()
+        image[178:796] = np.roll(base[178:796], -206 * (page % 3), axis=0)
+        if page == 12 and not h.taps:
+            image[315:315 + height, 373:373 + width] = button
+        h.runner.step(Frame(image, h.now, index))
+        if h.runner.navigation:
+            break
+    assert h.runner.progress.joined == 1
+    assert len(h.swipes) == 14
+    assert len(h.taps) == 2
+    assert abs(h.taps[0][1].y - 327) <= 2
+    assert abs(h.taps[1][1].y - 925) <= 2
+
+
+def test_start_on_list_needs_stable_header_and_verified_close():
+    h = Harness()
+    h.targets = (target(500, 80),)
+    h.vision.nav_point = lambda *_: None
+    h.frame(0, "list")
+    h.frame(0.5)
+    assert not h.runner.entered
+    assert not h.taps
+    h.vision.nav_point = lambda *_: Point(270, 926)
+    h.frame(0.6)
+    assert h.runner.entered
+    assert h.taps == [(0.6, h.targets[0].point)]
+
+
+def test_list_restart_keeps_submitted_rally_after_scroll_and_clock_tick():
+    from pathlib import Path
+
+    import cv2
+
+    root = Path(__file__).resolve().parents[1]
+    vision = RallyVision(root / "assets")
+    progress = RallyProgress()
+    for name, start in (("list_bottom", 0), ("list_scrolling", 12.781), ("list_retry", 29.265)):
+        image = cv2.imread(str(root / "tests/fixtures/rally" / f"{name}.png"))
+        h = Harness(progress, start=start)
+        h.runner.vision = vision
+        for index in range(6):
+            h.now = start + index * 0.4
+            h.runner.step(Frame(image, h.now, index + 1))
+        assert h.runner.entered and h.runner.screen == "list"
+        if name == "list_bottom":
+            assert len(h.taps) == 1
+            assert abs(h.taps[0][1].y - 443) <= 2
+        else:
+            assert not h.taps
+            assert len(h.swipes) == 1
+    assert len(progress.submitted) == 1
+
+
+def test_actual_list_confirmation_survives_worker_restart():
+    from pathlib import Path
+
+    import cv2
+
+    root = Path(__file__).resolve().parents[1]
+    before = cv2.imread(str(root / "tests/fixtures/rally/list_available.png"))
+    after = cv2.imread(str(root / "tests/fixtures/rally/list_waiting.png"))
+    h = Harness()
+    h.runner.vision = RallyVision(root / "assets")
+    for index, elapsed in enumerate((0, 0.4, 2.578, 2.594, 2.610)):
+        h.now = elapsed
+        h.runner.step(Frame(before if index < 2 else after, elapsed, index + 1))
+    assert len(h.taps) == 1
+    assert abs(h.taps[0][1].y - 535) <= 2
+    assert h.runner.progress.joined == 1
+    assert not any(e.kind == "unconfirmed" for e in h.events)
+    restarted = Harness(h.runner.progress)
+    restarted.runner.vision = h.runner.vision
+    for index, elapsed in enumerate((2.7, 3.0)):
+        restarted.now = elapsed
+        restarted.runner.step(Frame(before, elapsed, index + 1))
+    assert restarted.runner.entered and not restarted.taps

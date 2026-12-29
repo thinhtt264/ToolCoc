@@ -11,16 +11,20 @@ from gametool.core import Frame, FrameSource, InputController, Point
 from gametool.desktop.adapters import AdbDeviceOffline
 from gametool.desktop.frame_guard import FrameGuard
 from gametool.features.rally.vision import (
+    CLOCK_TOLERANCE_S,
+    RALLY_LIFETIME_S,
+    ListSignature,
     RallyNavigation,
     RallyOutcome,
     RallyPopup,
     RallyScreen,
     RallyTarget,
     RallyVision,
-    same_rally_anchor,
+    same_list,
 )
 
 JOIN_TIMEOUT_S = 6.0
+DELAYED_JOIN_TIMEOUT_S = 16.0
 SETTLE_S = 0.25
 JOIN_SETTLE_S = 0.35
 FRAME_MAX_AGE_S = 0.4
@@ -31,7 +35,6 @@ NAV_RETRY_S = 2.5
 OPEN_CHAT_RETRY_S = 3.0
 UNKNOWN_TIMEOUT_S = 15.0
 CHAT_REVISIT_S = 90.0
-RALLY_LIFETIME_S = 300.0
 LIST_LOAD_S = 1.5
 SCROLL_SETTLE_S = 0.25
 ADB_RETRY_DELAY_S = 0.5
@@ -51,7 +54,7 @@ class RallyProgress:
     last_join_at: datetime | None = None
     # Slot counts can change independently of a request. Keep these keys even
     # when a capture failure creates a new runner.
-    submitted: list[tuple[RallyScreen, bytes, float]] = field(default_factory=list)
+    submitted: list[tuple[RallyScreen, RallyTarget, float]] = field(default_factory=list)
     recovery: Literal["arena", "player_profile"] | None = None
 
 
@@ -83,7 +86,7 @@ class Candidate:
             abs(self.initial.point.x - target.point.x) <= 3
             and abs(self.initial.point.y - target.point.y) <= 3
             and self.initial.full == target.full
-            and same_rally_anchor(self.initial.anchor, target.anchor)
+            and self.initial.same_rally(target)
         )
 
 
@@ -103,15 +106,15 @@ class Join:
     target: RallyTarget
     sent_at: float
     joined_observations: int = 0
+    timeout: float = JOIN_TIMEOUT_S
 
 
 @dataclass
 class Scroll:
-    before: bytes
+    before: ListSignature
     sent_at: float
-    observed: bytes | None = None
+    observed: ListSignature | None = None
     observed_at: float = 0
-    moved: bool = False
 
 
 class RallyRunner:
@@ -159,8 +162,8 @@ class RallyRunner:
         self.empty_since: float | None = None
         self.scroll: Scroll | None = None
         self.swipes = 0
-        self.scroll_recheck = False
-        self.list_done = False
+        self.scroll_recheck: ListSignature | None = None
+        self.list_end: ListSignature | None = None
         self.finished = False
 
     def _emit(
@@ -205,6 +208,8 @@ class RallyRunner:
         self.candidates.clear()
         if self.pending_join:
             self.pending_join.joined_observations = 0
+        if self.scroll:
+            self.scroll.observed = None
         if self.popup:
             self.popup.clear_since = None
             if self.popup.sent_at is None:
@@ -277,17 +282,22 @@ class RallyRunner:
             popup.stable_since, popup.point = frame.timestamp, point
         popup.clear_since = None
         if now - popup.first_seen >= RESPONSE_TIMEOUT_S:
-            self._pause(
-                "Không đóng được popup Xác nhận" if kind == "confirm"
-                else "Không đóng được popup ô đất"
-            )
+            self._pause({
+                "confirm": "Không đóng được popup Xác nhận",
+                "map_tile": "Không đóng được popup ô đất",
+                "collection": "Không đóng được bộ sưu tập",
+            }[kind])
         elif (
             popup.sent_at is None and point is not None
             and frame.timestamp - popup.stable_since >= SETTLE_S and self._tap(frame, point)
         ):
             popup.sent_at = self.frames.sent_at
             self.popup = popup
-            self._emit("state", "Đang xác nhận popup" if kind == "confirm" else "Đang đóng popup ô đất")
+            self._emit("state", {
+                "confirm": "Đang xác nhận popup",
+                "map_tile": "Đang đóng popup ô đất",
+                "collection": "Đang đóng bộ sưu tập",
+            }[kind])
         return True
 
     def _observe(self, frame: Frame) -> RallyScreen:
@@ -312,6 +322,8 @@ class RallyRunner:
                 if previous_match is None:
                     self.candidates.append(Candidate(target, target, frame.timestamp))
                 else:
+                    if target.expires_at is None and previous_match.current.expires_at is not None:
+                        target = replace(target, expires_at=previous_match.current.expires_at)
                     previous_match.current = target
                     self.candidates.append(previous_match)
         else:
@@ -359,9 +371,10 @@ class RallyRunner:
             return
         self.screen = observed
         self.empty_since = None
-        if observed == "list":
-            self.swipes, self.list_done, self.scroll_recheck = 0, False, False
-            self.scroll = None
+        self.scroll = self.scroll_recheck = self.list_end = None
+        self.swipes = 0
+        if observed in ("chat", "map") and not self.pending_join:
+            self.chat_target = None
         if observed == "detail":
             self.detail_processed = False
         self._emit("state", {
@@ -406,7 +419,15 @@ class RallyRunner:
             if nav.action == "open_card":
                 self.navigation, self.chat_target = None, None
                 self._emit("skipped", "Chưa mở được thẻ, tạm bỏ qua Tổng Tấn Công này")
-            else:
+            elif nav.attempts == 1 and frame.timestamp - self.observed_since >= SETTLE_S * 2:
+                # Only retry closing a positively identified, settled panel.
+                # Never replay a stale coordinate after a transition or capture switch.
+                point = self.vision.nav_point(frame, nav.action)
+                if point is not None and self._tap(frame, point):
+                    nav.attempts += 1
+                    nav.sent_at = self.frames.sent_at
+                    self._emit("state", "Thử đóng lại màn hình Tổng Tấn Công")
+            elif nav.attempts > 1:
                 self._pause("Không đóng được màn hình Tổng Tấn Công")
         return True
 
@@ -424,13 +445,15 @@ class RallyRunner:
             outcome = "joined"
         join.joined_observations = join.joined_observations + 1 if outcome == "joined" else 0
         elapsed = self.monotonic() - join.sent_at
+        if outcome == "delayed":
+            join.timeout = DELAYED_JOIN_TIMEOUT_S
         if join.joined_observations >= 2:
             self.progress.joined += 1
             self.progress.last_join_at = self.wall_time()
             self._emit("joined", "Game đã xác nhận lượt bấm Tham gia")
         elif outcome == "unavailable" and self._stable(frame):
             self._emit("skipped", "Rally không còn chỗ")
-        elif elapsed >= JOIN_TIMEOUT_S:
+        elif elapsed >= join.timeout and not join.joined_observations:
             self._emit("unconfirmed", (
                 "Chưa xác nhận được lượt Tham gia: game đã quay lại chat Liên Minh"
                 if observed == "chat" else
@@ -445,8 +468,10 @@ class RallyRunner:
 
     def _submitted(self, screen: RallyScreen, target: RallyTarget) -> bool:
         return any(
-            previous == screen and same_rally_anchor(anchor, target.anchor)
-            for previous, anchor, _ in self.progress.submitted
+            previous == screen and old.same_rally(target)
+            and (target.expires_at is None or old.expires_at is not None
+                 or target.expires_at <= until + CLOCK_TOLERANCE_S)
+            for previous, old, until in self.progress.submitted
         )
 
     def _join(self, frame: Frame, screen: RallyScreen, target: RallyTarget) -> None:
@@ -467,10 +492,16 @@ class RallyRunner:
 
     def _record_join(self, screen: RallyScreen, target: RallyTarget) -> None:
         now = self.monotonic()
+        until = target.expires_at if target.expires_at is not None else now + RALLY_LIFETIME_S
         if self.chat_target and not self._submitted("chat", self.chat_target):
-            self.progress.submitted.append(("chat", self.chat_target.anchor, now + RALLY_LIFETIME_S))
+            # A chat card opening a list is an entry point, not the identity of
+            # every participant. Keep its revisit guard separate from row IDs.
+            chat_until = until if screen == "detail" else now + CHAT_REVISIT_S
+            self.progress.submitted.append(("chat", self.chat_target, chat_until))
+            self.chat_seen = [(old, end) for old, end in self.chat_seen if old != self.chat_target]
         if screen == "list" or self.chat_target is None:
-            self.progress.submitted.append((screen, target.anchor, now + RALLY_LIFETIME_S))
+            self.progress.submitted.append((screen, target, until))
+        self.scroll_recheck = self.list_end = None
         self.pending_join = Join(screen, target, now)
         self.detail_processed = screen == "detail"
 
@@ -480,28 +511,27 @@ class RallyRunner:
             return False
         now = self.monotonic()
         signature = self.vision.list_signature(frame)
-        moved = not same_rally_anchor(signature, scroll.before)
-        scroll.moved |= moved
-        if scroll.observed is None or not same_rally_anchor(signature, scroll.observed):
-            scroll.observed, scroll.observed_at = signature, now
-        if now - scroll.observed_at >= SCROLL_SETTLE_S and scroll.moved:
-            self.scroll = None
-            self.scroll_recheck = False
-            self.list_done = not moved
-            self.empty_since = now
-            return False
-        if now - scroll.sent_at >= NAV_RETRY_S:
-            self.scroll = None
-            if moved and now - scroll.observed_at < SCROLL_SETTLE_S:
+        if scroll.observed is None or not same_list(signature, scroll.observed):
+            scroll.observed, scroll.observed_at = signature, frame.timestamp
+        if frame.timestamp - scroll.observed_at < SCROLL_SETTLE_S:
+            if now - scroll.sent_at >= UNKNOWN_TIMEOUT_S:
                 self._pause("Danh sách Tổng Tấn Công chưa ổn định sau khi cuộn")
-                return True
-            if self.scroll_recheck or self.swipes >= 8:
-                self.list_done = True
-                self._emit("state", "Chưa xác nhận cuộn thêm danh sách")
-            self.scroll_recheck = True
+            return True
+        if not same_list(signature, scroll.before):
+            self.scroll_recheck = None
+            self.empty_since = now
+        elif frame.timestamp - scroll.sent_at < NAV_RETRY_S:
+            return True
+        else:
+            # A missed swipe or a bounce back to the same rows needs a second
+            # independent gesture. Only compare settled positions.
+            if self.scroll_recheck is not None and same_list(signature, self.scroll_recheck):
+                self.list_end = signature
+                self._emit("state", "Đã tới cuối danh sách Tổng Tấn Công")
+            self.scroll_recheck = signature
             self.empty_since = now - LIST_LOAD_S
-            return False
-        return True
+        self.scroll = None
+        return False
 
     def _chat(self, frame: Frame) -> None:
         now = self.monotonic()
@@ -521,7 +551,7 @@ class RallyRunner:
 
     @staticmethod
     def _same_unchanged_target(target: RallyTarget, old: RallyTarget) -> bool:
-        return same_rally_anchor(target.anchor, old.anchor) and (
+        return target.same_rally(old) and (
             target.slots is None or old.slots is None or (
                 target.slots[1] == old.slots[1] and target.slots[0] >= old.slots[0]
             )
@@ -536,16 +566,22 @@ class RallyRunner:
                 if frame.timestamp - self.observed_since >= RESPONSE_TIMEOUT_S:
                     self._pause("Không xác định được nút Tham gia trên màn chi tiết")
                 return
+            waiting = False
             for candidate in self.candidates:
                 target, since = candidate.current, candidate.since
-                if target.full or self._submitted(screen, target):
+                if target.full or self._submitted(screen, target) or (
+                    target.expires_at is not None and target.expires_at <= now
+                ):
                     continue
                 if screen == "detail" and self.chat_target and self._submitted("chat", self.chat_target):
                     continue
                 self.empty_since = None
                 if frame.timestamp - since >= JOIN_SETTLE_S:
                     self._join(frame, screen, target)
-                elif screen == "detail" and frame.timestamp - self.observed_since >= RESPONSE_TIMEOUT_S:
+                    return
+                waiting = True
+            if waiting:
+                if frame.timestamp - self.observed_since >= RESPONSE_TIMEOUT_S and screen == "detail":
                     self._pause("Nút Tham gia chưa ổn định trên màn chi tiết")
                 return
             if self.empty_since is None:
@@ -558,20 +594,25 @@ class RallyRunner:
                 self.detail_processed = True
             elif now - self.empty_since < LIST_LOAD_S:
                 return
-        if screen == "list" and not self.list_done and self.swipes < 8:
+        if screen == "list":
             signature = self.vision.list_signature(frame)
-            if not self._send(frame, lambda: self.controller.swipe(Point(520, 750), Point(520, 312), 450)):
+            if self.list_end is None or not same_list(signature, self.list_end):
+                self.list_end = None
+                # Overlap by at least one complete card, with the retry in
+                # another lane inside the scrollable panel, away from Join.
+                x = 260 if self.scroll_recheck is None else 120
+                if not self._send(frame, lambda: self.controller.swipe(Point(x, 730), Point(x, 385), 450)):
+                    return
+                self.scroll = Scroll(signature, self.frames.sent_at)
+                self.swipes += 1
+                self._emit("state", f"Đang cuộn danh sách · {self.swipes}")
                 return
-            self.scroll = Scroll(signature, self.frames.sent_at)
-            self.swipes += 1
-            self._emit("state", f"Đang cuộn danh sách · {self.swipes}/8")
-        else:
-            action: RallyNavigation = "back" if screen == "detail" else "close_list"
-            point = self.vision.nav_point(frame, action)
-            if point is not None:
-                self._start_navigation(frame, action, point)
-            elif self.empty_since is not None and now - self.empty_since >= UNKNOWN_TIMEOUT_S:
-                self._pause("Không tìm thấy nút đóng Tổng Tấn Công")
+        action: RallyNavigation = "back" if screen == "detail" else "close_list"
+        point = self.vision.nav_point(frame, action)
+        if point is not None:
+            self._start_navigation(frame, action, point)
+        elif self.empty_since is not None and now - self.empty_since >= UNKNOWN_TIMEOUT_S:
+            self._pause("Không tìm thấy nút đóng Tổng Tấn Công")
 
     def step(self, frame: Frame | None) -> None:
         if self.finished or self.stop.is_set():
@@ -589,7 +630,15 @@ class RallyRunner:
         if self._recover(frame, observed):
             return
         if not self.entered:
-            if observed not in ("map", "chat") or not self._stable(frame):
+            if not self._stable(frame):
+                return
+            # A capture retry can start with the previous list still open.
+            # Verify its own close control as well as the list title before
+            # resuming. An arbitrary screen with a Back button is insufficient.
+            if observed == "list":
+                if self.vision.nav_point(frame, "close_list") is None:
+                    return
+            elif observed not in ("map", "chat"):
                 return
             self.entered = True
         if self._handle_navigation(frame, observed) or self._handle_join(frame, observed):

@@ -285,17 +285,31 @@ thư mục `output/` trong source như chỉ định bởi lệnh chạy.
 
 ### Săn vàng · Auto Join Tổng Tấn Công
 
-Mở bản đồ hoặc chat Liên Minh trước khi bấm **Start**. Bot chờ màn hình và thẻ ổn định
+Mở bản đồ, chat Liên Minh hoặc danh sách Tổng Tấn Công trước khi bấm **Start**.
+Nếu chạy lại ngay trong danh sách, bot xác minh tiêu đề và nút đóng rồi quét tiếp
+từ vị trí hiện tại. Bot chờ màn hình và thẻ ổn định
 ít nhất 250 ms, riêng nút **Tham gia** trong chi tiết và danh sách cần 350 ms. Các mốc
 này dựa trên ảnh và chưa xác nhận được thời điểm game thực sự cho phép chạm.
 
-Sau một lần gửi, bot đợi tối đa 6 giây trong luồng Join để tìm **Đã tham gia** hoặc
-**Chờ chấp thuận**. Nếu nút vẫn xanh, bot ghi nhận kết quả chưa rõ và tiếp tục khi
-đã về màn hình an toàn. Dấu nhận dạng của thẻ đã gửi được giữ 5 phút trong ứng dụng,
-kể cả khi worker chạy lại. Các thẻ có hình ảnh giống nhau có thể bị bỏ qua trong khoảng này.
+Trong danh sách, bot đọc tên, đồng hồ và số chỗ của từng hàng. Khi hết mục có thể
+tham gia trên màn hình, bot kéo xuống từng đoạn có phần chồng nhau. Bot chỉ đóng
+danh sách sau hai lần kéo ở hai vị trí mà tên và vị trí các hàng vẫn giữ nguyên
+khi màn hình ổn định. Số lần kéo không bị giới hạn ở 8.
+
+Bot nhận dạng mỗi lượt theo hình ảnh vùng tên người mở và giờ hết hạn suy ra từ
+đồng hồ đếm ngược, cho phép lệch 3 giây. Cùng người có thể mở nhiều lượt.
+Khi chưa đọc được giờ, bot giữ dấu nhận dạng tối đa 5 phút từ lúc bấm để tránh gửi
+trùng. Bộ nhớ tồn tại khi worker chạy lại trong cùng phiên ứng dụng.
+
+Sau một lần gửi, bot đợi tối đa 6 giây để tìm **Đã tham gia**, **Đang chờ** hoặc
+**Chờ chấp thuận** trên đúng rally. Khi màn chi tiết chồng lên bảng kết quả đã
+hoàn tất và nút vẫn xanh, bot chờ tối đa 16 giây. Nếu hết hạn mà chưa xác nhận,
+bot không tăng bộ đếm. Khi đóng chi tiết hoặc danh sách, nếu vẫn thấy đúng màn
+hình ổn định sau 8 giây, bot tìm lại nút đóng và thử thêm một lần.
 
 Khi nhận diện Đấu trường, bot bấm **Quay lại** một lần. Với hồ sơ nổi trong chat,
 bot gửi một lần Back qua ADB. Bot chờ thấy bản đồ hoặc chat ổn định rồi mới tiếp tục.
+Nếu thấy bộ sưu tập, bot chỉ bấm **X** khi nhận ra cả nhãn phần thưởng và nút đóng.
 Nếu sau 8 giây vẫn kẹt, bot tạm dừng. Đưa game về bản đồ hoặc chat rồi bấm **Start**.
 
 Khi kiểm tra một lần bấm nhầm, mở `rally/output/events.jsonl` và tìm sự kiện gần thời

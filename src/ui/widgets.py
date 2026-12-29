@@ -6,6 +6,7 @@ import tkinter as tk
 from collections.abc import Callable
 from math import sqrt
 from tkinter import ttk
+from tkinter.font import Font
 
 
 def draw_rounded_rectangle(
@@ -52,7 +53,7 @@ class RoundedButton(tk.Canvas):
         *,
         text: str,
         command: Callable[[], None],
-        width: int,
+        width: int | None = None,
         height: int,
         radius: int,
         fill: str,
@@ -60,7 +61,10 @@ class RoundedButton(tk.Canvas):
         foreground: str,
         background: str,
         font: tuple[str, int, str],
+        text_offset_x: int = 0,
     ) -> None:
+        if width is None:
+            width = Font(root=parent, font=font).measure(text) + 24 + 2 * text_offset_x
         super().__init__(
             parent,
             width=width,
@@ -72,31 +76,23 @@ class RoundedButton(tk.Canvas):
             takefocus=True,
         )
         self._command = command
-        self._width = width
-        self._height = height
-        self._radius = radius
-        self._fill = fill
-        self._hover_fill = hover_fill
-        self._foreground = foreground
-        self._font = font
-        self._text = text
-        self._paint(fill)
-        self.bind("<Enter>", lambda _event: self._paint(self._hover_fill))
-        self.bind("<Leave>", lambda _event: self._paint(self._fill))
+        draw_rounded_rectangle(self, 0, 0, width, height, radius, fill, "button")
+        self.create_text(
+            width // 2 + text_offset_x,
+            height // 2,
+            text=text,
+            fill=foreground,
+            font=font,
+            tags="label",
+        )
+        self.bind("<Enter>", lambda _event: self._paint(hover_fill))
+        self.bind("<Leave>", lambda _event: self._paint(fill))
         self.bind("<Button-1>", lambda _event: self.invoke())
         self.bind("<Return>", lambda _event: self.invoke())
         self.bind("<space>", lambda _event: self.invoke())
 
     def _paint(self, fill: str) -> None:
-        self.delete("all")
-        draw_rounded_rectangle(self, 0, 0, self._width, self._height, self._radius, fill, "button")
-        self.create_text(
-            self._width // 2,
-            self._height // 2,
-            text=self._text,
-            fill=self._foreground,
-            font=self._font,
-        )
+        self.itemconfigure("button", fill=fill, outline=fill)
 
     def invoke(self) -> None:
         self._command()

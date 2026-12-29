@@ -4,6 +4,7 @@ import tkinter as tk
 from pathlib import Path
 from queue import Queue
 from threading import Event
+from tkinter import ttk
 from types import SimpleNamespace
 
 import cv2
@@ -13,6 +14,56 @@ from gametool.core import Frame, Point
 from gametool.desktop.session import DesktopControl, DesktopSettings, load_settings
 from gametool.features.campaign.selection import CampaignFormationSelection
 from gametool.ui.app import GameToolWindow
+
+
+def test_main_window_links_and_donate_popup(monkeypatch, tmp_path):
+    monkeypatch.setattr("gametool.ui.app.data_root", lambda: tmp_path)
+    monkeypatch.setattr("gametool.ui.app.PUBLIC_KEYS", {})
+    opened = []
+
+    def open_tab(url):
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr("webbrowser.open_new_tab", open_tab)
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk display unavailable")
+    try:
+        window = GameToolWindow(root)
+        root.geometry("800x580")
+        root.update_idletasks()
+        assert window.free_badge.itemcget("label", "text") == "Tool miễn phí"
+        assert window.free_badge.winfo_ismapped()
+        button = window.telegram_button
+        assert button.itemcget("label", "text") == "Lấy tool trên Telegram"
+        assert button.winfo_ismapped()
+        button.event_generate("<Enter>")
+        button.event_generate("<Leave>")
+        assert button.find_withtag("plane")
+        assert opened == []
+        button.event_generate("<Button-1>", x=18, y=18)
+        window.free_badge.invoke()
+        assert opened == ["https://t.me/+Lfbhv2yexBJmNjY9"] * 2
+        facebook = window.facebook_button
+        assert facebook.winfo_ismapped()
+        assert facebook.itemcget("label", "text") == "Hỗ trợ qua Facebook"
+        assert any(
+            child.winfo_ismapped() and child.cget("text") == "© thinhpro264"
+            for child in facebook.master.winfo_children()
+            if isinstance(child, ttk.Label)
+        )
+        facebook.event_generate("<Button-1>", x=20, y=14)
+        assert opened[-1] == "https://www.facebook.com/thinhpro264"
+
+        window._show_initial_donate_popup()
+        panel = window._donate_popup.winfo_children()[0]
+        labels = [w.cget("text") for w in panel.winfo_children() if isinstance(w, tk.Label)]
+        assert "GameTool hoàn toàn MIỄN PHÍ" in labels
+        assert any("trà sữa" in text for text in labels)
+    finally:
+        root.destroy()
 
 
 def test_main_does_not_create_game_window_before_forced_update(

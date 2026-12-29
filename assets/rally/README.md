@@ -10,6 +10,11 @@ Các mẫu từ gói TongTanCong lấy trong `ttc/assets/templates`. Các mẫu 
 | `assets/common/btn_send_chat.png` | `screen_chat.png` | Nút **Gửi** dùng làm dấu hiệu đang ở chat. |
 | `assets/common/btn_back.png` | `screen_detail.png` | Nút **Quay lại**. |
 | `assets/rally/list_header.png` | `screen_list.png` | Tiêu đề **Tổng Tấn Công** đặc trưng cho danh sách. |
+| `assets/rally/list_clock.png` | `tests/fixtures/rally/list.jpg` | Biểu tượng đồng hồ trên đầu từng hàng, mốc để tìm tên, thời gian, số chỗ và nút. |
+| `assets/rally/list_countdowns.png` | `tests/fixtures/rally/list.jpg` | Hai đồng hồ 00:04:08 và 00:02:28 bổ sung mẫu số nhỏ cho bộ chữ số dùng chung ở `campaign/stage_digits`. |
+| `assets/rally/list_countdowns_wgc.png` | `tests/fixtures/rally/list_bottom.png`, `list_available.png` | Hai đồng hồ 00:03:36 và 00:03:26 từ WGC, giúp phân biệt số 3, 6 và 8. |
+| `assets/rally/list_waiting.png` | `tests/fixtures/rally/list.jpg` | Nhãn **Đang chờ** trên nút xám của danh sách. |
+| `assets/rally/collection_reward.png` | `tests/fixtures/rally/collection.png` | Nhãn phần thưởng phía trên bộ sưu tập, dùng cùng nút X ở đáy màn hình. |
 | `assets/rally/map_alliance_label.png` | `photo_2026-12-14_13-42-30.jpg` | Chữ **Liên Minh** trên nút dưới cùng bên phải, dùng để xác nhận bản đồ Săn Vàng. |
 | `assets/rally/slot_people.png` | `photo_2026-12-14_13-18-40.jpg` | Biểu tượng số người, dùng làm mốc đọc hai số ngay bên phải. |
 | `assets/rally/full_slots_label.png` | `photo_2026-12-14_13-18-40.jpg` | Mẫu chữ số và dấu gạch chéo từ **4/4**. Bộ đọc tách từng ký tự và tính theo sức chứa đọc được. |

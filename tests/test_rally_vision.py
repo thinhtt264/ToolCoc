@@ -210,3 +210,123 @@ def test_detail_result_is_not_credited_after_title_changes():
     assert vision.result(frame, "detail", target) == "joined"
     frame.image[395:438, 80:430] = 0
     assert vision.result(frame, "detail", target) == "unknown"
+
+
+def test_list_reads_names_countdowns_and_slots_on_matching_rows():
+    vision = RallyVision(ROOT / "assets")
+    frame = emulator_photo("list")
+    assert vision.screen(frame) == "list"
+    assert vision.joins(frame, "list") == ()
+    signature = vision.list_signature(frame)
+    assert len(signature) == 3
+    assert len({name for _, name in signature}) == 3
+
+    # All three buttons in the photo are gray. Put the actual green template
+    # at those same centers to exercise the full candidate path.
+    button = cv2.imread(str(ROOT / "assets/common/btn_join.png"))
+    button = cv2.resize(button, None, fx=0.6, fy=0.6)
+    height, width = button.shape[:2]
+    for y in (327, 533, 739):
+        frame.image[y - 12:y - 12 + height, 373:373 + width] = button
+    targets = vision.joins(frame, "list")
+    assert [t.expires_at for t in targets] == [248, None, 148]
+    assert [t.slots for t in targets] == [(1, 12), (12, 12), (12, 12)]
+    assert [t.anchor for t in targets] == [name for _, name in signature]
+    assert vision.result(frame, "list", targets[0]) == "still_available"
+    assert vision.result(frame, "list", targets[2]) == "unavailable"
+
+    after = emulator_photo("list")
+    assert vision.result(after, "list", targets[0]) == "joined"
+    assert vision.result(after, "list", targets[1]) == "unknown"
+    first = after.image[178:384].copy()
+    after.image[178:384] = after.image[384:590]
+    after.image[384:590] = first
+    assert vision.result(after, "list", targets[0]) == "joined"
+    after.image[384:590] = 0
+    assert vision.result(after, "list", targets[0]) == "unknown"
+
+
+@pytest.mark.parametrize("width", [520, 600, 720])
+def test_list_countdown_survives_emulator_resize(width):
+    vision = RallyVision(ROOT / "assets")
+    source = emulator_photo("list").image
+    resized = cv2.resize(source, (width, round(width * 960 / 540)), interpolation=cv2.INTER_AREA)
+    frame = Frame(FrameNormalizer().normalize(resized), 10, 1)
+    rows = [
+        vision._list_target(frame, Rect(375, clock.y + 120, 90, 26), clock)
+        for clock in vision._list_clocks(frame.image)
+    ]
+    assert [row.expires_at for row in rows] == [258, None, 158]
+
+
+def test_list_progress_uses_each_name_even_with_identical_tile_thumbnails():
+    from gametool.features.rally.vision import same_list
+
+    vision = RallyVision(ROOT / "assets")
+    frame = emulator_photo("list")
+    before = vision.list_signature(frame)
+    frame.image[183:206, 306:370] = 0
+    frame.image[253:286, 190:280] = 0
+    assert same_list(before, vision.list_signature(frame))
+    frame.image[220:252, 158:428] = frame.image[426:458, 158:428]
+    assert not same_list(before, vision.list_signature(frame))
+
+
+def test_detail_late_confirmation_uses_deadline_across_capture_change():
+    vision = RallyVision(ROOT / "assets")
+    delayed = captured("detail_delayed")
+    assert vision.screen(delayed) == "detail"
+    assert vision.popup(delayed) is None
+    target, = vision.joins(delayed, "detail")
+    assert target.expires_at == 292
+    assert vision.result(delayed, "detail", target) == "delayed"
+    confirmed = captured("detail_confirmed")
+    assert vision.result(Frame(confirmed.image, 9, 2), "detail", target) == "joined"
+    assert vision.result(Frame(confirmed.image, 70, 3), "detail", target) == "unknown"
+
+
+def test_collection_requires_reward_label_and_close():
+    vision = RallyVision(ROOT / "assets")
+    frame = captured("collection")
+    kind, close = vision.popup(frame)
+    assert kind == "collection" and abs(close.x - 270) < 4 and abs(close.y - 920) < 6
+    frame.image[880:] = 0
+    assert vision.popup(frame) == ("collection", None)
+    frame = captured("collection")
+    frame.image[:200] = 0
+    assert vision.popup(frame) is None
+
+
+def test_list_id_survives_actual_scroll_and_retry_and_color_changes_between_rows():
+    vision = RallyVision(ROOT / "assets")
+    previous = None
+    for name, elapsed, seconds in (
+        ("list_bottom", 0, 216), ("list_scrolling", 12.781, 204), ("list_retry", 29.265, 187)
+    ):
+        frame = Frame(captured(name).image, elapsed, 1)
+        target, = vision.joins(frame, "list")
+        assert target.slots == (1, 4)
+        assert target.expires_at == elapsed + seconds
+        if previous is None:
+            previous = target
+        assert previous.same_rally(target)
+        clock = vision._list_clocks(frame.image)[1]
+        yellow = vision._list_target(frame, Rect(375, clock.y + 120, 90, 26), clock)
+        assert yellow.slots == (1, 8)
+        assert vision.result(frame, "list", yellow) == "joined"
+
+
+def test_wgc_list_deadlines_stay_consistent_when_status_changes():
+    vision = RallyVision(ROOT / "assets")
+    before = captured("list_available")
+    after = Frame(captured("list_waiting").image, 2.61, 2)
+    first, second = [
+        vision._list_target(before, Rect(375, clock.y + 120, 90, 26), clock)
+        for clock in vision._list_clocks(before.image)[:2]
+    ]
+    assert first.expires_at == 206 and first.slots == (2, 4)
+    assert second.expires_at == 297 and second.slots == (1, 4)
+    assert not first.same_rally(second)
+    assert vision.result(before, "list", first) == "joined"
+    assert vision.result(before, "list", second) == "still_available"
+    assert vision.result(after, "list", second) == "joined"

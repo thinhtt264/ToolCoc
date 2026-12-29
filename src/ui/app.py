@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -180,6 +181,37 @@ class GameToolWindow:
         title_row = ttk.Frame(content)
         title_row.pack(fill="x")
         ttk.Label(title_row, text="GameTool", style="Title.TLabel").pack(side="left")
+        open_telegram = partial(self._open_link, "Telegram", "https://t.me/+Lfbhv2yexBJmNjY9")
+        self.free_badge = RoundedButton(
+            title_row,
+            text="Tool miễn phí",
+            command=open_telegram,
+            height=28,
+            radius=14,
+            fill="#d6f5e5",
+            hover_fill="#bcecd4",
+            foreground="#116744",
+            background="#f4f7fb",
+            font=("Segoe UI", 10, "bold"),
+        )
+        self.free_badge.pack(side="left", padx=(8, 0))
+        self.telegram_button = RoundedButton(
+            title_row,
+            text="Lấy tool trên Telegram",
+            command=open_telegram,
+            height=36,
+            radius=18,
+            fill="#087bb5",
+            hover_fill="#096899",
+            foreground="#ffffff",
+            background="#f4f7fb",
+            font=("Segoe UI", 10, "bold"),
+            text_offset_x=14,
+        )
+        self.telegram_button.create_polygon(
+            10, 17, 30, 9, 27, 27, 19, 21, 26, 14, 16, 19, fill="#ffffff", tags="plane"
+        )
+        self.telegram_button.pack(side="left", padx=(8, 0))
         self.donate_button = RoundedButton(
             title_row,
             text="💗 Donate",
@@ -194,10 +226,26 @@ class GameToolWindow:
             font=("Segoe UI", 10, "bold"),
         )
         self.donate_button.pack(side="left", padx=(14, 0))
+        info_row = ttk.Frame(content)
+        info_row.pack(fill="x", pady=(0, 10))
         self.standard_label = ttk.Label(
-            content, text="LDPlayer · 1080 × 1920 · 480 DPI", style="Muted.TLabel"
+            info_row, text="LDPlayer · 1080 × 1920 · 480 DPI", style="Muted.TLabel"
         )
-        self.standard_label.pack(anchor="w", pady=(0, 10))
+        self.standard_label.pack(side="left")
+        self.facebook_button = RoundedButton(
+            info_row,
+            text="Hỗ trợ qua Facebook",
+            command=partial(self._open_link, "Facebook", "https://www.facebook.com/thinhpro264"),
+            height=28,
+            radius=14,
+            fill="#e2edff",
+            hover_fill="#cfe1ff",
+            foreground="#1556ad",
+            background="#f4f7fb",
+            font=("Segoe UI", 10, "bold"),
+        )
+        self.facebook_button.pack(side="right")
+        ttk.Label(info_row, text="© thinhpro264", style="Muted.TLabel").pack(side="right", padx=10)
         self._style_module_tabs()
         self.notebook = ttk.Notebook(content, style="Module.TNotebook")
         adventure_tab = ttk.Frame(self.notebook, padding=8)
@@ -264,6 +312,10 @@ class GameToolWindow:
         if PUBLIC_KEYS:
             self.root.after(0, lambda: self.check_updates(manual=False))
         self.root.after(700, self._show_initial_donate_popup)
+
+    def _open_link(self, service: str, url: str) -> None:
+        if not webbrowser.open_new_tab(url):
+            messagebox.showerror(f"Không mở được {service}", url, parent=self.root)
 
     @staticmethod
     def _make_log(parent: ttk.LabelFrame, height: int = 14) -> ttk.Treeview:

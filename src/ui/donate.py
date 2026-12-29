@@ -55,17 +55,23 @@ def show_donate_popup(self: GameToolWindow) -> None:
     tk.Label(panel, image=self._donate_cat_image, background="#ffffff").pack(pady=(0, 4))
     tk.Label(
         panel,
-        text="Mình xin 1 ly trà sữa nhé? 🧋",
+        text="GameTool hoàn toàn MIỄN PHÍ",
         background="#ffffff",
         foreground="#17263d",
         font=("Segoe UI", 18, "bold"),
     ).pack(padx=12)
     tk.Label(
         panel,
-        text=(
-            "Nếu GameTool giúp được bạn, ủng hộ mình một ly trà sữa nhé. "
-            "Mình sẽ cố gắng cập nhật thường xuyên ạ 💗"
-        ),
+        text="Nếu thấy tool hữu ích, bạn mời mình một ly trà sữa nha! 🧋",
+        background="#ffffff",
+        foreground="#17263d",
+        font=("Segoe UI", 12, "bold"),
+        wraplength=370,
+        justify="center",
+    ).pack(padx=18, pady=(4, 0))
+    tk.Label(
+        panel,
+        text="Mình sẽ cố gắng cập nhật thường xuyên ạ 💗",
         background="#ffffff",
         foreground="#65758b",
         font=("Segoe UI", 10),
