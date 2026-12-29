@@ -548,7 +548,9 @@ class WindowOrAdbInput:
     def swipe(self, start: Point, end: Point, duration_ms: int) -> None:
         self._active().swipe(start, end, duration_ms)
 
-    def drag(self, start: Point, end: Point, duration_ms: int) -> None:
+    def drag(
+        self, start: Point, end: Point, duration_ms: int, *, hold_ms: int | None = None
+    ) -> None:
         # A capture timeout can leave the HWND valid while the game is only
         # responsive through ADB. Use the backend that supplied the drag frame.
         use_window = self.source.window_valid and self.source.last_backend == "wgc"
@@ -556,7 +558,10 @@ class WindowOrAdbInput:
         drag = getattr(self.window_input if use_window else self.adb_input, "drag", None)
         if not callable(drag):
             raise TypeError("Direct drag input is unavailable")
-        drag(start, end, duration_ms)
+        if use_window and hold_ms is not None:
+            drag(start, end, duration_ms, hold_ms=hold_ms)
+        else:
+            drag(start, end, duration_ms)
 
 
 def _post_message(hwnd: int, message: int, wparam: int, lparam: int) -> None:
@@ -601,10 +606,15 @@ class PostMessageInput:
             time.sleep(duration_ms / 10000)
         self._send(0x202, 0, end)
 
-    def drag(self, start: Point, end: Point, duration_ms: int) -> None:
+    def drag(
+        self, start: Point, end: Point, duration_ms: int, *, hold_ms: int | None = None
+    ) -> None:
         self._send(0x201, 1, start)
         roster_drag = start.y >= 595 and end.y < 595
-        time.sleep(min(0.2, max(0.14, duration_ms / 4500)) if roster_drag else 0.2)
+        if roster_drag and hold_ms is not None:
+            time.sleep(hold_ms / 1000)
+        else:
+            time.sleep(min(0.2, max(0.14, duration_ms / 4500)) if roster_drag else 0.2)
         if roster_drag:
             lift = Point(start.x, 585)
             points = [
@@ -627,7 +637,8 @@ class PostMessageInput:
             ]
         for point in points:
             self._send(0x200, 1, point)
-            time.sleep(duration_ms / 10000)
+            if duration_ms:
+                time.sleep(duration_ms / 10000)
         self._send(0x202, 0, end)
 
 

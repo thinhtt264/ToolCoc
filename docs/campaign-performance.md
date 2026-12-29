@@ -33,7 +33,7 @@ Dùng `--run` với mã phiên nếu cần lọc riêng. `--by-turn` nhóm theo 
 | `formation`, `recall`, `filter`, `scan`, `scroll` | Thời gian tải đội, thu hồi, đổi hệ, số lượt quét và thời gian cuộn. |
 | `recognition`, `indexed`, `geometry`, `fallback`, `color` | Theo dõi thời gian nhận diện, số điểm khớp hình học, độ phủ, đối thủ thứ hai và chênh điểm. `index` là chi phí tạo chỉ mục lần đầu theo hệ. |
 | `cache`, `learning`, `reuse` | Hit/miss theo lần tra cứu, số mẫu lưu, loại hoặc cách ly và số thẻ giữ nguyên hình. Một thẻ có thể được tra nhiều lần. |
-| `stability`, `drag`, `count_wait`, `confirmation` | Đo chờ thẻ ổn định, tuổi ảnh lúc duyệt kéo, thời gian thực thi input và thời gian xác nhận. `duration_ms` là thời gian di chuyển yêu cầu. `drag.ms` gồm cả giữ thẻ nếu backend hỗ trợ. |
+| `stability`, `drag`, `count_wait`, `confirmation` | Đo kiểm tra thẻ ổn định, tuổi ảnh lúc duyệt kéo, thời gian thực thi input và thời gian xác nhận. `duration_ms` là thời gian di chuyển yêu cầu. `hold_ms` là thời gian giữ thẻ của PostMessage. `drag.ms` gồm cả giữ thẻ. |
 | `retry`, `wrong_family`, `wrong_slot`, `unverified_slot` | Xem theo lượt và đối chiếu `confirmation.redirected` để nhận biết ca được chuyển về ô hợp lệ. |
 | `deployment`, `battle_start`, `keep_winning` | Tổng thời gian xếp đội, thời gian mở trận và lượt dùng lại đội thắng. Tách lượt xếp không thành công khi so sánh. |
 
@@ -45,9 +45,11 @@ Mẫu đã học chỉ gợi ý danh tính. Tool đối chiếu ảnh độc l�
 
 Chỉ mục SIFT và FLANN chạy trên CPU, tạo khi cần và dùng lại trong runtime. Thử ảnh chuẩn hóa trước, sau đó thử vùng chân dung từ khung gốc lớn khi cần. Không tăng độ phân giải thiết bị. Có thể bổ sung tối đa 4 PNG chân dung đáng tin cậy cho từng dạng ở `assets/campaign/apk/<versionCode>/<tên file catalog bỏ .png>/`. Chỉ đọc thư mục đúng build. Không kèm dữ liệu xuất của build 4437.
 
-Khi WGC cấp ảnh và PostMessage gửi thao tác, thời gian di chuyển lần lượt là 900, 600, 400, 250, 150 và 100 ms. Mỗi bước cần hai lượt liên tiếp đúng family, đúng ô ngay lần đầu và bộ đếm tăng trong dưới 450 ms. PostMessage giữ thẻ 200 ms ở bước đầu và 140 ms ở các bước sau. ADB giảm từ 900 xuống 600 ms theo bước 100 ms.
+Khi nạp Campaign, tool tính sẵn điểm thả cho 25 ô của mỗi kiểu lưới và các điểm thử lại. Lần đầu dùng tọa độ an toàn cho bàn trống. Sau đó tool xác định kiểu lưới từ ảnh mới. Hai lần thử lại thành công với cùng độ lệch ở hai ô khác nhau, có xác nhận family trên bàn, cho phép ưu tiên điểm đó trong lượt xếp hiện tại. Một lần hụt sẽ loại ưu tiên này. `drag.offset` bằng 0 cho điểm mặc định, 1 cho điểm phía trên và 2 cho điểm phía dưới.
 
-Đổi backend hoặc phản hồi chậm đưa nhịp về 900 ms. Nếu một lần kéo PostMessage thất bại, tool quay về 900 ms và giới hạn tốc độ tối đa ở bước chậm hơn trong phần còn lại của lượt xếp đội trên backend đó. Trước lần kéo lại, tool phải đọc được bộ đếm chưa tăng trên ảnh mới và tìm lại thẻ còn kéo được.
+Với WGC và PostMessage, tool kiểm tra ảnh mới ngay trước và sau kéo. PostMessage giữ thẻ 140 ms rồi gửi liên tiếp 10 bước di chuyển. Sau mỗi hai lần xác nhận đúng ngay lần đầu và bộ đếm phản hồi dưới 450 ms, thời gian giữ giảm 20 ms tới tối thiểu 80 ms. Khi kéo hụt, tool đọc lại bộ đếm và tìm thẻ còn kéo được trước khi thử lại với 200 ms giữ và 900 ms di chuyển. Sau đó tool tăng mức giữ tối thiểu và có thể chuyển sang di chuyển trong 150 ms. ADB giảm thời gian di chuyển từ 900 xuống 600 ms theo bước 100 ms.
+
+Khi bộ đếm tăng đúng một, thẻ đã triển khai vẫn khớp phần ảnh ngoài dấu tích và chỉ ô đích thay đổi, tool dùng family đã xác minh trước khi kéo. Nếu có dấu hiệu mâu thuẫn, tool kiểm tra lại trên bàn. `confirmation.position` ghi bằng chứng vị trí. `confirmation.identity` ghi xác nhận trực tiếp trên bàn, đây là điều kiện để học thêm mẫu thẻ.
 
 ## Replay offline
 

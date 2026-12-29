@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -44,11 +45,7 @@ class CampaignBoardGrid:
     intermediate: bool = False
 
     def center(self, row: int, column: int) -> Point:
-        if self.compact:
-            return Point(180 + 45 * (column - 1), 312 + 46 * (row - 1))
-        if self.intermediate:
-            return Point(160 + 54 * (column - 1), 270 + 55 * (row - 1))
-        return Point(150 + 60 * (column - 1), 244 + 58 * (row - 1))
+        return _grid_center(self, row, column)
 
     @property
     def board_rect(self) -> Rect:
@@ -57,6 +54,67 @@ class CampaignBoardGrid:
         if self.intermediate:
             return Rect(115, 220, 310, 310)
         return Rect(105, 194, 330, 336)
+
+
+@lru_cache(maxsize=75)
+def _grid_center(grid: CampaignBoardGrid, row: int, column: int) -> Point:
+    if grid.compact:
+        return Point(180 + 45 * (column - 1), 312 + 46 * (row - 1))
+    if grid.intermediate:
+        return Point(160 + 54 * (column - 1), 270 + 55 * (row - 1))
+    return Point(150 + 60 * (column - 1), 244 + 58 * (row - 1))
+
+
+def preload_drag_targets() -> None:
+    """Build the 25 targets and retry offsets once for each supported layout."""
+    for grid in (CampaignBoardGrid(False), CampaignBoardGrid(False, True), CampaignBoardGrid(True)):
+        for row in range(1, 6):
+            for column in range(1, 6):
+                for attempt in range(3):
+                    _drag_destination(grid, row, column, 1, attempt)
+                    if grid == CampaignBoardGrid(False):
+                        _drag_destination(grid, row, column, 0, attempt)
+
+
+def _drag_destination(
+    grid: CampaignBoardGrid, row: int, column: int, count: int, attempt: int
+) -> Point:
+    return _drop_point(grid, row, column, bool(count), attempt)
+
+
+@lru_cache(maxsize=300)
+def _drop_point(
+    grid: CampaignBoardGrid, row: int, column: int, count: bool, attempt: int
+) -> Point:
+    intermediate = CampaignBoardGrid(False, True)
+    if count and not grid.compact:
+        center = intermediate.center(row, column)
+        return Point(center.x, center.y + (0, -16, 16)[attempt])
+
+    center = grid.center(row, column)
+    intermediate_center = intermediate.center(row, column)
+    x = (center.x + intermediate_center.x) // 2
+    y = (center.y + intermediate_center.y) // 2
+    # The first drag has no badge to identify the camera layout. Keep the
+    # release and its retries inside the same cell across plausible layouts.
+    grids = (grid, intermediate) if count else (grid, intermediate, CampaignBoardGrid(True))
+    for options in (grids, (grid, intermediate)):
+        cells = [
+            (option.center(row, column), option.center(2, 2), option.center(1, 1))
+            for option in options
+        ]
+        left = max(cell.x - (second.x - first.x) // 2 for cell, second, first in cells) + 3
+        right = min(cell.x + (second.x - first.x) // 2 for cell, second, first in cells) - 3
+        top = max(cell.y - (second.y - first.y) // 2 for cell, second, first in cells) + 3
+        bottom = min(cell.y + (second.y - first.y) // 2 for cell, second, first in cells) - 3
+        if left <= right and top <= bottom:
+            if not top <= y <= bottom:
+                y = (top + bottom) // 2
+            return Point(
+                min(max(x, left), right),
+                min(max(y + (0, -16, 16)[attempt], top), bottom),
+            )
+    return intermediate_center
 
 
 def _has_intermediate_board_rows(image: np.ndarray) -> bool:
@@ -590,6 +648,7 @@ class CampaignBoardDetector:
     """Match catalog sprites only inside the 5×5 deployment board."""
 
     def __init__(self, asset_root: Path, catalog: TatariCatalog | None = None):
+        preload_drag_targets()
         self._assignment_features: dict[str, list[np.ndarray]] = {}
         self._roster_feature_matcher: CampaignCardFeatureMatcher | None = None
         self._verified_inventory_cache: tuple[

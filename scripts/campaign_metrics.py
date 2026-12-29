@@ -34,6 +34,7 @@ def summarize(rows):
             "adb_ms",
             "age_ms",
             "duration_ms",
+            "hold_ms",
             "polls",
             "inliers",
             "coverage",
@@ -60,6 +61,7 @@ def summarize(rows):
             "fallback",
             "redirected",
             "identity",
+            "position",
             "native",
         ):
             if row.get(key) is not None:

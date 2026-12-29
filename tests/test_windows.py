@@ -903,6 +903,20 @@ def test_postmessage_drag_lifts_roster_card_before_moving_sideways(monkeypatch):
     assert moves[-1] == Point(376, 490)
 
 
+def test_postmessage_fast_roster_drag_only_waits_for_pickup(monkeypatch):
+    waits = []
+    calls = []
+    monkeypatch.setattr(windows.time, "sleep", waits.append)
+    controller = PostMessageInput(
+        Viewport(2, "", 0, 0, 540, 960),
+        lambda hwnd, message, wparam, lparam: calls.append((message, wparam, lparam)),
+    )
+    controller.drag(Point(98, 645), Point(376, 490), 0, hold_ms=80)
+    assert waits == [0.08]
+    assert [event[0] for event in calls] == [0x201] + [0x200] * 10 + [0x202]
+    assert calls[-1] == (0x202, 0, (490 << 16) | 376)
+
+
 def test_window_drag_uses_active_input_backend():
     source = SimpleNamespace(last_backend="wgc", window_valid=True, last_input_backend="window")
     drags = []

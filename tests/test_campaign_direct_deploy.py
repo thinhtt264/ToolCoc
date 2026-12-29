@@ -240,9 +240,12 @@ def test_stage_32_30_droppit_changes_only_remaining_open_slot(attempt):
 
 
 def test_stage_32_30_zappur_confirms_position_when_board_identity_is_ambiguous():
+    import time
+
     from gametool.features.campaign.deployment.direct import (
         _confirmed_drag_position,
         _confirmed_new_slot_evidence,
+        _verified_placement,
     )
     from gametool.features.campaign.runtime import CampaignRuntime
 
@@ -261,6 +264,13 @@ def test_stage_32_30_zappur_confirms_position_when_board_identity_is_ambiguous()
     assert _confirmed_drag_position(
         before, after, (3, 4), {(4, 4)}, Point(143, 645), 2, runtime.count
     )
+    now = time.monotonic()
+    source = Frame(before, now - 0.1, 1)
+    placed = Frame(after, now, 2)
+    args = (runtime.board, (3, 4), {(4, 4)}, Point(143, 645), zappur, 2, runtime.count)
+    assert _verified_placement(source, placed, *args)
+    assert not _verified_placement(source, replace(placed, timestamp=source.timestamp), *args)
+    assert not _verified_placement(source, placed, *args[:-2], 3, runtime.count)
     assert not _confirmed_drag_position(
         before, after, (3, 5), {(4, 4)}, Point(143, 645), 2, runtime.count
     )
@@ -673,6 +683,35 @@ def _single_pandaroot_game(*, landing_point: Point | None = None):
     return frame, lookup, Source(), Controller(), runtime.board, CountReader(), count, actions
 
 
+def test_verified_drag_uses_fresh_frames_without_reidentifying_card(monkeypatch):
+    import time
+
+    from gametool.features.campaign.deployment import direct
+
+    frame, lookup, source, controller, board, reader, count, actions = _single_pandaroot_game()
+    original_latest = source.latest
+    original_drag = controller.drag
+    waits = []
+    source.last_backend = "wgc"
+    source.latest = lambda: replace(original_latest(), timestamp=time.monotonic())
+
+    def drag(start, end, duration_ms, *, hold_ms):
+        assert (duration_ms, hold_ms) == (0, 140)
+        waits.clear()
+        original_drag(start, end, duration_ms)
+
+    controller.drag = drag
+    monkeypatch.setattr(direct, "RECALL_STABILITY_INTERVAL_S", 0)
+    monkeypatch.setattr(direct.time, "sleep", waits.append)
+    monkeypatch.setattr(direct, "_checked_drag_identity", lambda *_: pytest.fail("Redundant scan"))
+    monkeypatch.setattr(board, "identify_slot", lambda *_a, **_kw: pytest.fail("Redundant scan"))
+    outcome = direct.deploy_formation_direct(frame, lookup, source, controller, board, reader)
+    assert outcome.deployed == ("Pandaroot",)
+    assert count[0] == 1
+    assert [a[0] for a in actions].count("drag") == 1
+    assert not waits
+
+
 def test_direct_deploy_recalls_all_and_drags_matching_roster_card_into_target():
     from gametool.features.campaign.deployment.direct import deploy_formation_direct
 
@@ -865,7 +904,12 @@ def test_stage_32_55_regression_confirms_clawzor_after_camera_change():
 
 
 def test_stage_32_55_regression_rejects_wrong_family_even_at_target_slot():
-    from gametool.features.campaign.deployment.direct import _confirmed_new_slot
+    import time
+
+    from gametool.features.campaign.deployment.direct import (
+        _confirmed_new_slot,
+        _verified_placement,
+    )
     from gametool.features.campaign.runtime import CampaignRuntime
 
     root = Path(__file__).resolve().parents[1]
@@ -876,6 +920,11 @@ def test_stage_32_55_regression_rejects_wrong_family_even_at_target_slot():
     maskfry = runtime.catalog.find_name("Maskfry")[0]
 
     assert _confirmed_new_slot(before, after, runtime.board, (2, 1), maskfry) is None
+    now = time.monotonic()
+    assert not _verified_placement(
+        Frame(before, now - 0.1, 1), Frame(after, now, 2), runtime.board, (2, 1), set(),
+        Point(233, 645), maskfry, runtime.count.read(before) + 1, runtime.count,
+    )
 
 
 def test_stage_49_47_confirms_phantifox_despite_neighboring_false_badge():

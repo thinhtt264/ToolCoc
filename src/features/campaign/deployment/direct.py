@@ -25,6 +25,7 @@ from gametool.features.campaign.deployment.recall import (
     CampaignBoardDetector,
     CampaignBoardGrid,
     CampaignDeploymentCountReader,
+    _drag_destination,
     campaign_board_grid,
     confirm_recall_count,
 )
@@ -32,7 +33,6 @@ from gametool.features.campaign.formations import FormationLookup
 from gametool.features.campaign.metrics import measure
 from gametool.tatari_assets import TatariReference
 
-ROSTER_STABILITY_INTERVAL_S = 0.2
 RECALL_STABILITY_INTERVAL_S = 0.6
 
 
@@ -47,36 +47,66 @@ class DirectDeploymentOutcome:
 class DragTiming:
     backend: str = ""
     successes: int = 0
-    fastest_step: int = 5
+    minimum_hold_ms: int = 80
+    recovery: bool = False
+    paced: bool = False
 
     def select(self, backend: str) -> None:
         if self.backend != backend:
             self.backend = backend
             self.successes = 0
-            self.fastest_step = 5
-
-    @property
-    def step(self) -> int:
-        return min(self.fastest_step, self.successes // 2)
+            self.minimum_hold_ms = 80
+            self.recovery = False
+            self.paced = False
 
     @property
     def duration_ms(self) -> int:
         if self.backend == "wgc":
-            return (900, 600, 400, 250, 150, 100)[self.step]
+            if self.recovery:
+                return 900
+            return 150 if self.paced else 0
         return 900 - 100 * min(3, self.successes // 2)
 
     @property
-    def stability_s(self) -> float:
-        return ROSTER_STABILITY_INTERVAL_S if self.successes < 2 else 0.12
+    def hold_ms(self) -> int:
+        if self.recovery:
+            return 200
+        return max(self.minimum_hold_ms, 140 - 20 * (self.successes // 2))
 
-    def feedback(self, verified: bool, latency: float) -> None:
+    def feedback(self, verified: bool, latency: float, *, missed: bool = False) -> None:
+        if missed and self.backend == "wgc":
+            if self.hold_ms >= 140:
+                self.paced = True
+            self.minimum_hold_ms = min(200, self.hold_ms + 20)
+            self.recovery = True
+            self.successes = 0
+            return
+        self.recovery = False
         if verified and latency < 0.45:
             self.successes += 1
-            return
-        if self.backend == "wgc" and not verified:
-            # Avoid repeating a failed speed on the remaining cards of this deployment.
-            self.fastest_step = max(0, self.step - 1)
-        self.successes = 0
+        else:
+            self.successes = 0
+
+
+class DropOffsets:
+    """Learn only from confirmed retries on distinct cells in the same layout."""
+
+    def __init__(self) -> None:
+        self.samples: dict[tuple[CampaignBoardGrid, int], set[tuple[int, int]]] = {}
+
+    def order(self, grid: CampaignBoardGrid) -> tuple[int, int, int]:
+        for offset in (1, 2):
+            if len(self.samples.get((grid, offset), ())) >= 2:
+                return (offset, 0, 3 - offset)
+        return (0, 1, 2)
+
+    def confirm(self, grid: CampaignBoardGrid, cell: tuple[int, int], offset: int) -> None:
+        if offset:
+            self.samples.pop((grid, 3 - offset), None)
+            self.samples.setdefault((grid, offset), set()).add(cell)
+
+    def missed(self, grid: CampaignBoardGrid, offset: int) -> None:
+        self.samples.pop((grid, offset), None)
 
 
 def _fresh(frame: Frame | None, previous: Frame) -> bool:
@@ -364,6 +394,51 @@ def _confirmed_drag_position(
     )
 
 
+def _same_checked_portrait(before: np.ndarray, after: np.ndarray, point: Point) -> bool:
+    """Compare texture outside the green checkmark, allowing the game to dim the card."""
+    x, y = point.x, point.y
+    if x < 35 or x + 35 > before.shape[1]:
+        return False
+    regions = (
+        np.s_[y - 35 : y - 20, x - 35 : x + 35],
+        np.s_[y - 20 : y + 15, x - 35 : x - 20],
+        np.s_[y - 20 : y + 15, x + 20 : x + 35],
+    )
+    original = np.concatenate([before[region].ravel() for region in regions])
+    checked = np.concatenate([after[region].ravel() for region in regions])
+    if original.std() < 10 or checked.std() < 5:
+        return False
+    return bool(cv2.matchTemplate(checked, original, cv2.TM_CCOEFF_NORMED)[0, 0] >= 0.9)
+
+
+def _verified_placement(
+    before: Frame,
+    after: Frame,
+    board: CampaignBoardDetector,
+    target: tuple[int, int],
+    occupied: set[tuple[int, int]],
+    point: Point,
+    card: TatariReference,
+    expected_count: int,
+    count_reader: CampaignDeploymentCountReader,
+) -> bool:
+    # A timed, fresh frame establishes the checked card belongs to this drag.
+    if not before.timestamp or not _fresh(after, before):
+        return False
+    if not _confirmed_drag_position(
+        before.image, after.image, target, occupied, point, expected_count, count_reader
+    ) or not _same_checked_portrait(before.image, after.image, point):
+        return False
+    observed = _new_slot(before.image, after.image, board)
+    if observed is not None and observed != target and observed not in occupied:
+        return False
+    # A competing family on the board must still go through full verification.
+    center = campaign_board_grid(after.image).center(*target)
+    crop = after.image[center.y - 50 : center.y + 15, center.x - 30 : center.x + 30]
+    found = board.portraits.match(crop, card.element)
+    return found is None or found.family == card.family
+
+
 def _checked_drag_identity(
     before: np.ndarray,
     after: np.ndarray,
@@ -533,40 +608,6 @@ def _wait_for_element_filter(
     raise RuntimeError("Campaign element filter did not switch")
 
 
-def _drag_destination(
-    grid: CampaignBoardGrid, row: int, column: int, count: int, attempt: int
-) -> Point:
-    intermediate = CampaignBoardGrid(False, True)
-    if count and not grid.compact:
-        center = intermediate.center(row, column)
-        return Point(center.x, center.y + (0, -16, 16)[attempt])
-
-    center = grid.center(row, column)
-    intermediate_center = intermediate.center(row, column)
-    x = (center.x + intermediate_center.x) // 2
-    y = (center.y + intermediate_center.y) // 2
-    # The first drag has no badge to identify the camera layout. Keep the
-    # release and its retries inside the same cell across plausible layouts.
-    grids = (grid, intermediate) if count else (grid, intermediate, CampaignBoardGrid(True))
-    for options in (grids, (grid, intermediate)):
-        cells = [
-            (option.center(row, column), option.center(2, 2), option.center(1, 1))
-            for option in options
-        ]
-        left = max(cell.x - (second.x - first.x) // 2 for cell, second, first in cells) + 3
-        right = min(cell.x + (second.x - first.x) // 2 for cell, second, first in cells) - 3
-        top = max(cell.y - (second.y - first.y) // 2 for cell, second, first in cells) + 3
-        bottom = min(cell.y + (second.y - first.y) // 2 for cell, second, first in cells) - 3
-        if left <= right and top <= bottom:
-            if not top <= y <= bottom:
-                y = (top + bottom) // 2
-            return Point(
-                min(max(x, left), right),
-                min(max(y + (0, -16, 16)[attempt], top), bottom),
-            )
-    return intermediate_center
-
-
 def _wait_for_deployment_layout(
     frame: Frame,
     source: FrameSource,
@@ -663,6 +704,7 @@ def deploy_formation_direct(
 
     current = cleared.frame
     timing = DragTiming()
+    offsets = DropOffsets()
     count = 0
     deployed: list[str] = []
     occupied_slots: set[tuple[int, int]] = set()
@@ -760,9 +802,7 @@ def deploy_formation_direct(
                 candidate_image = current.image
                 timing.select(getattr(source, "last_backend", "unknown"))
                 stability_started = time.perf_counter()
-                for check_number in range(2):
-                    if check_number:
-                        time.sleep(timing.stability_s)
+                for _ in range(2):
                     if should_stop():
                         raise InterruptedError("Campaign deployment stopped")
                     fresh = source.latest()
@@ -823,11 +863,15 @@ def deploy_formation_direct(
                 accepted = False
                 identity_verified = False
                 redirected = False
+                offset_order = (0, 1, 2)
                 for drag_number in range(3):
                     before = current
                     grid = campaign_board_grid(before.image) if count else CampaignBoardGrid(False)
+                    if drag_number == 0 and count:
+                        offset_order = offsets.order(grid)
+                    offset = offset_order[drag_number]
                     attempt_destination = _drag_destination(
-                        grid, placement.row, placement.column, count, drag_number
+                        grid, placement.row, placement.column, count, offset
                     )
                     if should_stop():
                         raise InterruptedError("Campaign deployment stopped")
@@ -847,12 +891,18 @@ def deploy_formation_direct(
                         timing.successes = 0
                         break
                     started = time.perf_counter()
-                    drag(point, attempt_destination, timing.duration_ms)
+                    hold_ms = timing.hold_ms if timing.backend == "wgc" else None
+                    if hold_ms is None:
+                        drag(point, attempt_destination, timing.duration_ms)
+                    else:
+                        drag(point, attempt_destination, timing.duration_ms, hold_ms=hold_ms)
                     measure(
                         "drag",
                         started,
                         backend=timing.backend,
                         duration_ms=timing.duration_ms,
+                        hold_ms=hold_ms,
+                        offset=offset,
                         family=family,
                         slot=[placement.row, placement.column],
                         attempt=drag_number + 1,
@@ -860,21 +910,27 @@ def deploy_formation_direct(
                     )
                     returned = time.monotonic()
                     confirming = time.perf_counter()
-                    for poll in range(12):
+                    for poll in range(60):
                         if should_stop():
                             raise InterruptedError("Campaign deployment stopped")
-                        time.sleep(0.08 if poll == 0 and timing.successes >= 2 else 0.15)
+                        if poll and time.perf_counter() - confirming >= 1.8:
+                            break
                         next_frame = source.latest()
                         if (
                             next_frame is None
                             or not _fresh(next_frame, current)
                             or (next_frame.timestamp and next_frame.timestamp < returned)
                         ):
+                            time.sleep(0.03)
                             continue
                         current = next_frame
                         if count_reader.read(current.image) == count + 1:
                             accepted = True
                             break
+                        if not next_frame.timestamp and poll >= 11:
+                            break
+                        if timing.backend != "wgc":
+                            time.sleep(0.03)
                     response_s = time.perf_counter() - confirming
                     measure(
                         "count_wait",
@@ -896,6 +952,12 @@ def deploy_formation_direct(
                     )
                     if accepted:
                         target_slot = (placement.row, placement.column)
+                        position_verified = _verified_placement(
+                            before, current, board, target_slot, occupied_slots, point, card,
+                            count + 1, count_reader,
+                        )
+                        if position_verified:
+                            break
                         observed_slot, slot_identity = _confirmed_new_slot_evidence(
                             before.image, current.image, board, target_slot, card
                         )
@@ -917,9 +979,9 @@ def deploy_formation_direct(
                             for _ in range(6):
                                 if should_stop():
                                     raise InterruptedError("Campaign deployment stopped")
-                                time.sleep(ROSTER_STABILITY_INTERVAL_S)
                                 confirmation = source.latest()
                                 if confirmation is None or not _fresh(confirmation, current):
+                                    time.sleep(0.03)
                                     continue
                                 current = confirmation
                                 if count_reader.read(current.image) != count + 1:
@@ -977,9 +1039,9 @@ def deploy_formation_direct(
                                 for _ in range(6):
                                     if should_stop():
                                         raise InterruptedError("Campaign deployment stopped")
-                                    time.sleep(ROSTER_STABILITY_INTERVAL_S)
                                     refreshed = source.latest()
                                     if refreshed is None or not _fresh(refreshed, current):
+                                        time.sleep(0.03)
                                         continue
                                     current = refreshed
                                     if count_reader.read(current.image) != count + 1:
@@ -1047,7 +1109,8 @@ def deploy_formation_direct(
                             )
                             on_progress(f"Đang chờ kiểm tra {card.name} trên toàn bàn")
                         break
-                    timing.feedback(False, 0)
+                    timing.feedback(False, 0, missed=True)
+                    offsets.missed(grid, offset)
                     if (
                         current is before
                         or count_reader.read(current.image) != count
@@ -1091,16 +1154,22 @@ def deploy_formation_direct(
                     confirming,
                     family=family,
                     identity=identity_verified,
+                    position=position_verified,
                     redirected=redirected,
                     slot=[placement.row, placement.column],
                 )
                 timing.feedback(
-                    identity_verified
+                    (identity_verified or position_verified)
                     and not redirected
                     and drag_number == 0
                     and timing.backend == getattr(source, "last_backend", "unknown"),
                     response_s,
                 )
+                if (
+                    count and drag_number and identity_verified and not redirected
+                    and campaign_board_grid(current.image) == grid
+                ):
+                    offsets.confirm(grid, (placement.row, placement.column), offset)
                 count += 1
                 deployed.append(card.name)
                 occupied_slots.add((placement.row, placement.column))

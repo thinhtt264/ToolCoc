@@ -82,15 +82,24 @@ def test_limited_variants_and_conflicts_survive_restart(tmp_path, runtime):
 def test_timing_only_speeds_up_after_fast_verified_drags():
     timing = DragTiming()
     timing.select("wgc")
-    for duration in (900, 900, 600, 600, 400, 400, 250, 250, 150, 150, 100, 100):
-        assert timing.duration_ms == duration
+    for hold in (140, 140, 120, 120, 100, 100, 80, 80):
+        assert timing.duration_ms == 0
+        assert timing.hold_ms == hold
         timing.feedback(True, 0.2)
-    assert timing.duration_ms == 100
+    assert timing.hold_ms == 80
     timing.feedback(False, 0.1)
+    assert timing.duration_ms == 0
+    assert timing.hold_ms == 140
+    for _ in range(8):
+        timing.feedback(True, 0.2)
+    assert timing.hold_ms == 80
+    timing.feedback(False, 0.1, missed=True)
     assert timing.duration_ms == 900
+    assert timing.hold_ms == 200
     for _ in range(12):
         timing.feedback(True, 0.2)
-    assert timing.duration_ms == 150
+    assert timing.duration_ms == 0
+    assert timing.hold_ms == 100
     timing.select("adb")
     assert timing.duration_ms == 900
     for _ in range(12):
@@ -101,6 +110,34 @@ def test_timing_only_speeds_up_after_fast_verified_drags():
     timing.feedback(True, 0.2)
     timing.feedback(False, 0.1)
     assert timing.duration_ms == 900
+
+
+def test_drop_offsets_require_distinct_cells_and_stay_with_their_layout():
+    from gametool.features.campaign.deployment.direct import DropOffsets
+    from gametool.features.campaign.deployment.recall import CampaignBoardGrid
+
+    grid = CampaignBoardGrid(False, True)
+    offsets = DropOffsets()
+    offsets.confirm(grid, (1, 1), 1)
+    offsets.confirm(grid, (1, 1), 1)
+    assert offsets.order(grid) == (0, 1, 2)
+    offsets.confirm(grid, (1, 2), 1)
+    assert offsets.order(grid) == (1, 0, 2)
+    assert offsets.order(CampaignBoardGrid(True)) == (0, 1, 2)
+    offsets.missed(grid, 1)
+    assert offsets.order(grid) == (0, 1, 2)
+
+
+def test_fast_drag_miss_uses_safe_retry_and_paced_movement():
+    timing = DragTiming()
+    timing.select("wgc")
+    timing.feedback(False, 1.8, missed=True)
+    assert (timing.duration_ms, timing.hold_ms) == (900, 200)
+    timing.feedback(False, 0.1)
+    assert (timing.duration_ms, timing.hold_ms) == (150, 160)
+    timing.select("adb")
+    timing.select("wgc")
+    assert (timing.duration_ms, timing.hold_ms) == (0, 140)
 
 
 @pytest.mark.parametrize("bad", ["stale", "blank"])
