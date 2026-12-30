@@ -1,3 +1,4 @@
+import json
 import time
 from pathlib import Path
 from queue import Queue
@@ -11,7 +12,6 @@ from gametool.desktop.adapters import AdbFrameSource, AdbInput
 from gametool.desktop.session import (
     DesktopControl,
     DesktopSettings,
-    load_settings,
     save_settings,
     wait_for_start,
 )
@@ -191,7 +191,7 @@ def test_fishing_worker_uses_adb_when_windows_capture_loses_viewport(
     assert observed["runs"] == 3
     assert observed["waits"] == 1
     assert all(gate is observed["gates"][0] for gate in observed["gates"])
-    assert not observed["gates"][0].ready()
+    assert observed["gates"][0].ready()
     assert observed["root_hwnd"] == 42
     assert (observed["source"].starts, observed["source"].stops) == (1, 1)
 
@@ -352,15 +352,16 @@ def test_fishing_tab_has_start_and_stop(tmp_path: Path, monkeypatch):
         assert window.fishing_start_button.cget("text") == "Start"
         assert window.fishing_stop_button.instate(["disabled"])
         assert window.fishing_counts_var.get() == "Thành công: 0 · Thất bại: 0"
-        assert window.fishing_run_count_var.get() == "1"
-        assert window.fishing_forever_var.get() is False
+        assert not hasattr(window, "fishing_run_count_var")
+        assert not hasattr(window, "fishing_forever_var")
+        assert window.fishing_control.run_forever
         assert not hasattr(window, "fishing_interval_var")
         assert window.fishing_control.settings().session_interval_ms == 0
         window.run_fishing_worker = lambda: None
         window.fishing_start_button.invoke()
         assert window.active_module == "fishing"
         assert window.fishing_control.settings().session_interval_ms == 0
-        assert load_settings(tmp_path / "fishing/settings.json").session_interval_ms == 0
+        assert window.fishing_control.run_forever
         assert window.fishing_stop_button.instate(["!disabled"])
         window.fishing_stop_button.invoke()
         assert window.fishing_control.stop_event.is_set()
@@ -432,6 +433,68 @@ def test_fishing_gui_counts_catches_and_completed_failures_once(
         root.destroy()
 
 
+def test_fishing_clicks_new_states_immediately_without_repeating_stale_frames():
+    root = Path(__file__).resolve().parents[1]
+    flow = load_flow(root / "config/fishing.yaml", root / "assets")
+    clock = SimpleNamespace(now=lambda: 0.0)
+    gate = ClickGate(
+        clock,
+        flow.safety.min_click_interval_ms / 1000,
+        (flow.safety.click_jitter_ms[0] / 1000, flow.safety.click_jitter_ms[1] / 1000),
+    )
+    taps = []
+    controller = GatedInput(SimpleNamespace(tap=taps.append), gate)
+    runner = compile_flow(flow, root / "assets", controller, clock)
+    for index, (fixture, count) in enumerate(
+        [
+            ("fishing_avd_home.png", 1),
+            ("fishing_avd_home.png", 1),
+            ("fishing_waiting_avd.png", 1),
+            ("fishing_bite.jpg", 2),
+            ("fishing_bite.jpg", 2),
+            ("fishing_result_avd.png", 3),
+            ("fishing_result_avd.png", 3),
+            ("fishing_reward.png", 4),
+            ("fishing_reward.png", 4),
+            ("fishing_avd_home.png", 4),
+        ]
+    ):
+        image = FrameNormalizer().normalize(cv2.imread(str(root / "tests/fixtures" / fixture)))
+        runner.process(Frame(image, 0, index))
+        assert len(taps) == count, fixture
+    assert runner.finished_reason == "returned_to_home"
+    assert [event["screen"] for event in runner.events] == ["init", "bite", "result", "reward"]
+    next_round = runner.new_round()
+    assert next_round.screens is runner.screens
+    assert next_round.predictor is not runner.predictor
+    next_round.process(Frame(image, 0, 10))
+    assert len(taps) == 5
+
+
+@pytest.mark.parametrize(
+    ("fixture", "cast", "reel"),
+    [
+        ("fishing_avd_home.png", True, False),
+        ("fishing_waiting_avd.png", False, False),
+        ("fishing_bite.jpg", False, True),
+        ("fishing_progress_avd.png", False, True),
+        ("fishing_result_avd.png", False, False),
+        ("fishing_reward.png", False, False),
+    ],
+)
+def test_fishing_sprites_only_match_active_buttons(fixture, cast, reel):
+    root = Path(__file__).resolve().parents[1]
+    flow = load_flow(root / "config/fishing.yaml", root / "assets")
+    clock = RealClock()
+    runner = compile_flow(flow, root / "assets", GatedInput(None, ClickGate(clock)), clock)
+    image = FrameNormalizer().normalize(cv2.imread(str(root / "tests/fixtures" / fixture)))
+    frame = Frame(image, 0, 1)
+    for name, expected in (("init", cast), ("bite", reel)):
+        detector = runner.screens[name]["detectors"][0]
+        assert (detector.detect(frame) is not None) == expected
+        assert detector.explain(frame).found == expected
+
+
 def test_fishing_flow_waits_for_bite_then_clicks_purple_button():
     root = Path(__file__).resolve().parents[1]
     image = cv2.imread(str(root / "tests/fixtures/fishing_avd_home.png"))
@@ -489,11 +552,13 @@ def test_fishing_flow_waits_for_bite_then_clicks_purple_button():
 
 
 @pytest.mark.usefixtures("collect_tk_cycles")
-def test_fishing_run_options_are_saved_separately(tmp_path: Path, monkeypatch):
+def test_fishing_ignores_old_session_limits_and_only_saves_bait(tmp_path: Path, monkeypatch):
     import tkinter as tk
 
     monkeypatch.setattr("gametool.ui.app.data_root", lambda: tmp_path)
     monkeypatch.setattr("gametool.ui.app.PUBLIC_KEYS", {})
+    path = tmp_path / "fishing/settings.json"
+    save_settings(path, DesktopSettings(session_interval_ms=3000, run_count=3, bait_stop_at=5))
     try:
         root = tk.Tk()
     except tk.TclError:
@@ -502,22 +567,20 @@ def test_fishing_run_options_are_saved_separately(tmp_path: Path, monkeypatch):
     try:
         window = GameToolWindow(root)
         assert not hasattr(window, "fishing_multiplier_var")
-        window.fishing_run_count_var.set("3")
-        window.fishing_forever_var.set(True)
-        window._toggle_fishing_run_count()
-        assert window.fishing_run_count_entry.instate(["disabled"])
+        assert window.fishing_bait_limit_var.get() == "5"
+        window.fishing_bait_limit_var.set("12")
         window.run_fishing_worker = lambda: None
         window.fishing_start_button.invoke()
-        assert window.fishing_control.run_count == 3
         assert window.fishing_control.run_forever is True
-        assert (tmp_path / "fishing/settings.json").exists()
-        assert "fishing_multiplier" not in (tmp_path / "fishing/settings.json").read_text()
+        assert window.fishing_control.session_interval_ms == 0
+        assert window.fishing_control.bait_stop_at == 12
+        assert json.loads(path.read_text()) == {"bait_stop_at": 12}
         assert not (tmp_path / "settings.json").exists()
         for child in root.winfo_children():
             child.destroy()
         restored = GameToolWindow(root)
-        assert restored.fishing_run_count_var.get() == "3"
-        assert restored.fishing_forever_var.get() is True
+        assert restored.fishing_bait_limit_var.get() == "12"
+        assert restored.fishing_control.run_forever
     finally:
         root.destroy()
 

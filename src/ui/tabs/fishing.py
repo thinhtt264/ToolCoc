@@ -6,13 +6,12 @@ import tkinter as tk
 from tkinter import ttk
 from typing import TYPE_CHECKING, Any
 
-from gametool.desktop.session import DesktopSettings
-
 if TYPE_CHECKING:
+    from gametool.desktop.session import FishingSettings
     from gametool.ui.app import GameToolWindow
 
 
-def build(self: GameToolWindow, fishing_tab: ttk.Frame, fishing_settings: DesktopSettings) -> None:
+def build(self: GameToolWindow, fishing_tab: ttk.Frame, fishing_settings: FishingSettings) -> None:
     ttk.Label(
         fishing_tab, text="Mở trang chủ Cuộc Thi Câu Cá rồi bấm Start.", style="Muted.TLabel"
     ).pack(anchor="w", pady=(0, 10))
@@ -26,20 +25,9 @@ def build(self: GameToolWindow, fishing_tab: ttk.Frame, fishing_settings: Deskto
         fishing_options, text="Stop", command=self.stop, state="disabled", style="Stop.TButton"
     )
     self.fishing_stop_button.pack(side="left", padx=(0, 24))
-    ttk.Label(fishing_options, text="Số lượt:").pack(side="left", padx=(0, 6))
-    self.fishing_run_count_var = tk.StringVar(value=str(fishing_settings.run_count))
-    self.fishing_run_count_entry = ttk.Entry(
-        fishing_options, textvariable=self.fishing_run_count_var, width=8
+    ttk.Label(fishing_options, text="Câu liên tục đến khi bấm Stop hoặc đạt ngưỡng mồi").pack(
+        side="left"
     )
-    self.fishing_run_count_entry.pack(side="left", padx=(0, 12))
-    self.fishing_forever_var = tk.BooleanVar(value=fishing_settings.run_forever)
-    ttk.Checkbutton(
-        fishing_options,
-        text="Chạy vô hạn",
-        variable=self.fishing_forever_var,
-        command=self._toggle_fishing_run_count,
-    ).pack(side="left")
-    self._toggle_fishing_run_count()
     fishing_bait_row = ttk.Frame(fishing_tab)
     fishing_bait_row.pack(fill="x", pady=(8, 0))
     ttk.Label(fishing_bait_row, text="Dừng khi còn").pack(side="left", padx=(0, 6))

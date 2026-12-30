@@ -485,7 +485,7 @@ def test_fishing_budget_rechecks_game_count_after_cast_retry():
     assert [event["count"] for event in first.events if event["event"] == "bait_count"] == [20]
 
     budget.remaining = 0
-    second = make_runner()
+    second = first.new_round()
     for index, timestamp in enumerate((6, 6.1, 6.2), 1):
         clock.value = timestamp
         second.process(Frame(home, timestamp, index))

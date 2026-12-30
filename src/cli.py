@@ -32,6 +32,7 @@ from gametool.desktop.windows import (
     locate_viewport,
 )
 from gametool.features.artifact_adventure.engine import ClickGate, GatedInput, RealClock
+from gametool.features.fishing.runner import FishingRunner
 from gametool.features.treasure_hunt.solver import Piece, solve
 from gametool.features.treasure_hunt.stages import STAGES
 from gametool.observability import start_usage_session, track_module_started
@@ -415,7 +416,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if runner.finished:
                     if runner.screens["init"]["detectors"][0].detect(last_frame) is None:
                         continue
-                    runner = compile_flow(flow, args.assets, GatedInput(controller, gate), clock)
+                    assert isinstance(runner, FishingRunner)
+                    runner = runner.new_round()
                     diagnostic_runner = runner
                 if isinstance(source, AdbFrameSource) and not checked_display:
                     check_resolution(source.raw_width, source.raw_height, adb.display_density())

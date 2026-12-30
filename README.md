@@ -207,11 +207,12 @@ vùng vàng. Thanh progress có thể không xuất hiện trong một lượt. 
 tool bấm nút xanh **Nhận Ngay** trên màn Phần Thưởng nếu có; với màn kết quả không có
 nút đó, tool bấm vào vùng tối để đóng. Lượt kết thúc khi về trang chủ.
 Nếu thanh progress biến mất mà chưa về trang chủ, tool chờ thêm 10 giây trước khi kết thúc.
-Tab Câu Cá có **Số lượt** (mặc định 1) và **Chạy vô hạn**. Lượt tiếp theo bắt đầu
-ngay khi trang chủ sẵn sàng, không có khoảng nghỉ cố định hay log nghỉ giữa lượt.
-Giới hạn nhịp bấm vẫn áp dụng xuyên suốt các lượt để game kịp nhận thao tác.
-Start áp dụng và lưu cấu hình riêng tại `%APPDATA%\GameTool\fishing\settings.json`;
-giá trị nghỉ giữa lượt đã lưu từ phiên bản cũ được bỏ qua.
+Tab Câu Cá chạy liên tục. Tool bấm ngay khi nhận diện được bước tiếp theo, kể cả khi
+vừa đóng kết quả lượt trước. Khi về trang chủ, tool kiểm tra số mồi và hệ số trên
+hai khung hình trước khi thả tiếp. Bấm **Stop** để dừng hoặc nhập ngưỡng **Dừng khi còn**.
+Nếu để trống, tool vẫn kiểm tra đủ mồi cho hệ số hiện tại.
+**Start** chỉ lưu ngưỡng mồi tại `%APPDATA%\GameTool\fishing\settings.json`.
+Tool bỏ qua số lượt và thời gian nghỉ đã lưu ở phiên bản cũ.
 Tab luôn hiển thị số lượt câu **Thành công** và **Thất bại** trong phiên mở app.
 Màn kết quả hoặc phần thưởng được tính một lần thành công; lượt kết thúc không có hai
 màn đó được tính thất bại. Lỗi kỹ thuật và tạm dừng không tăng bộ đếm thất bại.
@@ -219,9 +220,10 @@ Vùng biểu tượng cần câu ở giữa nút xanh được bỏ khỏi mẫu
 **Stop** hủy phiên khi tool còn đang chờ. Sự kiện và ảnh tạm dừng
 được lưu trong `%APPDATA%\GameTool\fishing\output`.
 
-Flow và mẫu ảnh nằm ở `config/fishing.yaml` và `assets/fishing/`. Mẫu được lấy từ ảnh
-tham chiếu 576×1280; cần kiểm tra thực tế trên LDPlayer 1080×1920 trước khi dùng với
-các giao diện sự kiện hoặc kích thước nút khác.
+Flow nằm ở `config/fishing.yaml`. Hai sprite `txui_fish_btn01.png` và `txui_fish_btn02.png`
+trong `assets/fishing/` lấy từ game VN 0.51.1, bản vá 200757. Tool nạp một lần khi
+khởi chạy, so khớp viền trên và kiểm tra màu để loại nút bị khóa hoặc che tối.
+Hai mẫu riêng dùng cho thông báo cá cắn và đầu thanh tiến độ.
 
 Để chạy liên tục trên AVD khi đang mở trang chủ Câu Cá:
 
@@ -231,7 +233,7 @@ bun run test:fishing
 
 Script dùng `emulator-5554` mặc định, không nghỉ giữa các lượt (0 ms) và chạy vô hạn cho tới khi bấm Ctrl+C; có thể
 truyền serial khác bằng `bash scripts/test-fishing-avd.sh <serial>`. Để chạy một lượt,
-dùng `bun run test:fishing:once`. Tab desktop vẫn có số lượt và chế độ vô hạn riêng.
+dùng `bun run test:fishing:once`.
 Script tự chuyển vào thư mục gốc của source. Log và ảnh lỗi/tạm dừng luôn nằm trong
 `output/fishing_e2e/` của source, kể cả khi gọi script từ thư mục khác.
 Trên Mac, lệnh test chụp trực tiếp cửa sổ Android Emulator để theo kịp thanh progress;
@@ -277,8 +279,8 @@ Lệnh này phát lại **nhận diện trên từng ảnh** để so điểm v�
 
 ## An toàn và hiệu chỉnh
 
-- Một `ClickGate` dùng chung cho các màn hình và popup thông thường, khoảng cách click tối
-  thiểu 1 giây. Cú căn mốc vàng của Câu Cá gửi ngay để kịp biểu tượng đang chuyển động.
+- `ClickGate` đặt khoảng cách click tối thiểu 1 giây cho các flow thông thường.
+  Riêng Câu Cá bấm theo chuyển màn và vị trí mốc vàng, không thêm độ trễ ngẫu nhiên.
 - Sau click, tool chờ anchor đổi hoặc hết 5 giây; retry tối đa 3 lần rồi tạm dừng.
 - Màu lạ, màn hình không nhận diện quá 30 giây hoặc vượt 40 click/phút sẽ tạm dừng và lưu
   frame vào `output/` cùng log `errors.jsonl`.

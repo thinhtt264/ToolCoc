@@ -1,28 +1,28 @@
 module: fishing
 standard_resolution: [540, 960]
 safety:
+  min_click_interval_ms: 0
+  click_jitter_ms: [0, 0]
   unknown_screen_timeout_s: 120
 screens:
   init:
     detect:
-      template: fishing/btn_cast.png
-      mask: fishing/btn_cast_mask.png
-      scales: [0.9375, 0.94, 1.0]
+      fishing_button: cast
+      template: fishing/txui_fish_btn01.png
+      scales: [0.72]
       threshold: 0.82
-      roi: [160, 640, 220, 320]
-      fill_color_distance: 30
-      fill_rect: [55, 15, 50, 20]
+      roi: [225, 650, 90, 175]
     action: {type: click}
     once: true
     next: [bite]
   bite:
     requires_previous: init
     detect_all:
-      - template: fishing/btn_reel.png
-        mask: fishing/btn_reel_mask.png
-        scales: [0.9375, 0.94, 1.0]
+      - fishing_button: reel
+        template: fishing/txui_fish_btn02.png
+        scales: [0.72]
         threshold: 0.82
-        roi: [150, 600, 240, 360]
+        roi: [217, 650, 106, 175]
       - template: fishing/bite_prompt.png
         scales: [0.9375, 0.94, 1.0]
         threshold: 0.82

@@ -17,6 +17,7 @@ from typing import Any, Literal, cast
 from gametool import __version__
 from gametool.desktop.session import (
     DesktopControl,
+    FishingSettings,
     LdWindow,
     clear_output,
     data_root,
@@ -85,9 +86,6 @@ class GameToolWindow:
     log: ttk.Treeview
     fishing_start_button: ttk.Button
     fishing_stop_button: ttk.Button
-    fishing_run_count_var: tk.StringVar
-    fishing_run_count_entry: ttk.Entry
-    fishing_forever_var: tk.BooleanVar
     fishing_bait_limit_var: tk.StringVar
     fishing_status_var: tk.StringVar
     fishing_log: ttk.Treeview
@@ -136,14 +134,10 @@ class GameToolWindow:
         self._campaign_wait_notice_logged = False
         self._campaign_images: dict[Path, tk.PhotoImage] = {}
         self._campaign_catalog: TatariCatalog | None = None
-        fishing_settings = load_settings(
-            data_root() / "fishing/settings.json", default_interval_ms=0
-        )
+        fishing_settings = FishingSettings.load(data_root() / "fishing/settings.json")
         self.fishing_control = DesktopControl(
-            fishing_settings.click_timeout_ms,
             session_interval_ms=0,
-            run_count=fishing_settings.run_count,
-            run_forever=fishing_settings.run_forever,
+            run_forever=True,
             bait_stop_at=fishing_settings.bait_stop_at,
         )
         self.fishing_timing_clicks = 0
@@ -441,11 +435,6 @@ class GameToolWindow:
     def _toggle_run_count(self) -> None:
         self.run_count_entry.configure(state="disabled" if self.forever_var.get() else "normal")
 
-    def _toggle_fishing_run_count(self) -> None:
-        self.fishing_run_count_entry.configure(
-            state="disabled" if self.fishing_forever_var.get() else "normal"
-        )
-
     def _update_fishing_counts(self) -> None:
         self.fishing_counts_var.set(
             f"Thành công: {self.fishing_success_count} · Thất bại: {self.fishing_failed_count}"
@@ -516,17 +505,12 @@ class GameToolWindow:
         if self.fishing_start_button.instate(["disabled"]):
             return
         try:
-            settings = self.fishing_control.apply_options(
-                str(self.fishing_control.timeout_ms),
-                "0",
-                self.fishing_run_count_var.get(),
-                self.fishing_forever_var.get(),
-                bait_stop_at=self.fishing_bait_limit_var.get(),
-            )
+            settings = FishingSettings.parse(self.fishing_bait_limit_var.get())
             save_settings(data_root() / "fishing/settings.json", settings)
         except (ValueError, OSError) as error:
             messagebox.showerror("Cấu hình Câu Cá không hợp lệ", str(error), parent=self.root)
             return
+        self.fishing_control.bait_stop_at = settings.bait_stop_at
         self.active_module = "fishing"
         self.fishing_timing_clicks = 0
         self.fishing_caught_this_round = False
@@ -536,8 +520,7 @@ class GameToolWindow:
         self._set_start_buttons("disabled")
         self.fishing_stop_button.configure(state="normal")
         self.fishing_status_var.set("Đang tìm LDPlayer...")
-        mode = "vô hạn" if settings.run_forever else f"{settings.run_count} lượt"
-        self.append_log("Start", f"Đang tìm nút câu cá · {mode}", module="fishing")
+        self.append_log("Start", "Đang tìm nút câu cá · chạy liên tục", module="fishing")
         self._start_checked_worker(
             self.run_fishing_worker, "FishingWorker", self.fishing_control.stop_event
         )

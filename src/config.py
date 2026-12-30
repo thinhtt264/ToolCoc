@@ -7,7 +7,12 @@ import cv2
 import yaml
 from gametool.core import Clock, Rect
 from gametool.features.artifact_adventure.engine import GatedInput, Runner
-from gametool.features.fishing.runner import FishingProgressDetector, FishingRunner
+from gametool.features.fishing.buttons import FishingButtonDetector
+from gametool.features.fishing.runner import (
+    FishingProgressDetector,
+    FishingResultDetector,
+    FishingRunner,
+)
 from gametool.vision.glyph import GlyphNumberReader
 from gametool.vision.templates import ColorClassifier, TemplateDetector, TemplateMatcher
 from pydantic import BaseModel, Field, model_validator
@@ -15,6 +20,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class MatchConfig(BaseModel):
     name: str | None = None
+    fishing_button: Literal["cast", "reel"] | None = None
     template: str
     scales: list[float] = Field(min_length=1)
     threshold: float = Field(ge=0, le=1)
@@ -126,7 +132,7 @@ class InterruptConfig(BaseModel):
 
 
 class SafetyConfig(BaseModel):
-    min_click_interval_ms: int = Field(default=1000, ge=1000)
+    min_click_interval_ms: int = Field(default=1000, ge=0)
     click_jitter_ms: tuple[int, int] = (0, 200)
     change_timeout_s: float = Field(default=5, gt=0)
     max_retries_per_screen: int = Field(default=3, ge=0)
@@ -140,6 +146,13 @@ class FlowConfig(BaseModel):
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     screens: dict[str, ScreenConfig] = Field(min_length=1)
     interrupts: list[InterruptConfig] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_click_interval(self) -> FlowConfig:
+        interval = self.safety.min_click_interval_ms
+        if interval < 1000 and not (self.module == "fishing" and interval == 0):
+            raise ValueError("min_click_interval_ms must be at least 1000 outside fast fishing")
+        return self
 
 
 def _validate_rect(rect: tuple[int, int, int, int], resolution: tuple[int, int]) -> None:
@@ -225,7 +238,17 @@ def compile_flow(
     ):
         raise ValueError("Text action requires a value")
 
-    def detector(spec: MatchConfig) -> TemplateDetector:
+    def detector(spec: MatchConfig) -> TemplateDetector | FishingButtonDetector:
+        if spec.fishing_button is not None:
+            if flow.module != "fishing" or spec.roi is None or len(spec.scales) != 1:
+                raise ValueError("Fishing buttons require one scale and a search region")
+            return FishingButtonDetector(
+                _asset_path(asset_root, spec.template),
+                spec.fishing_button,
+                spec.scales[0],
+                spec.threshold,
+                Rect(*spec.roi),
+            )
         matcher = TemplateMatcher.from_file(
             _asset_path(asset_root, spec.template),
             spec.scales,
@@ -326,7 +349,7 @@ def compile_flow(
             safety.max_clicks_per_minute,
             safety.unknown_screen_timeout_s,
             text_value=text_value,
-            asset_root=asset_root,
+            result=FishingResultDetector(asset_root),
         )
     return Runner(
         screens,

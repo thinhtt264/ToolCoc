@@ -31,7 +31,7 @@ def explain_runner_frame(runner: Any, frame: Frame) -> dict[str, Any]:
                     {
                         "found": result.found,
                         "score": round(match.score, 4) if match is not None else None,
-                        "threshold": getattr(getattr(detector, "matcher", None), "threshold", None),
+                        "threshold": getattr(getattr(detector, "matcher", detector), "threshold", None),
                         "reason": result.reason,
                         "rect": [rect.x, rect.y, rect.w, rect.h] if rect is not None else None,
                     }

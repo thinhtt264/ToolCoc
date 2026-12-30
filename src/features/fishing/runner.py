@@ -41,7 +41,7 @@ class FishingProgressDetector:
             asset_root / "fishing/progress_cap.png",
             [0.9375, 0.94, 1.0],
             0.82,
-            roi=Rect(90, 480, 150, 440),
+            roi=Rect(107, 535, 80, 255),
         )
 
     def observe(self, image: np.ndarray) -> ProgressObservation | None:
@@ -141,7 +141,7 @@ class FishingBaitReader:
             (
                 max(
                     1.0
-                    - float(np.abs(normalized.astype(float) - sample.astype(float)).mean())
+                    - cv2.norm(normalized, sample, cv2.NORM_L1) / normalized.size
                     - abs(glyph.shape[1] / glyph.shape[0] - sample_ratio) * 0.1
                     for sample, sample_holes, sample_ratio in samples
                     if sample_holes == holes
@@ -404,7 +404,7 @@ class FishingRunner(Runner):
         max_clicks_per_minute: int,
         unknown_screen_timeout_s: float,
         text_value: str | None = None,
-        asset_root: Path | None = None,
+        result: FishingResultDetector | None = None,
     ):
         super().__init__(
             screens,
@@ -419,7 +419,7 @@ class FishingRunner(Runner):
         )
         self.progress = progress
         self.predictor = FishingTimingPredictor()
-        self.result = FishingResultDetector(asset_root)
+        self.result = result or FishingResultDetector()
         self.timing_armed = True
         self.timing_clicks = 0
         self.last_progress_at: float | None = None
@@ -437,6 +437,24 @@ class FishingRunner(Runner):
         self.bait_reported = False
         self.bait_reading = StableFishingReading()
         self.multiplier_reading = StableFishingReading()
+
+    def new_round(self) -> FishingRunner:
+        """Reuse loaded detectors but start with fresh timing and bait observations."""
+        runner = FishingRunner(
+            self.screens,
+            self.interrupts,
+            self.input,
+            self.clock,
+            self.progress,
+            self.change_timeout_s,
+            self.max_retries,
+            self.max_clicks_per_minute,
+            self.unknown_screen_timeout_s,
+            text_value=self.text_value,
+            result=self.result,
+        )
+        runner.bait_budget = self.bait_budget
+        return runner
 
     def process(self, frame: Frame) -> None:
         if self.paused_reason or self.finished or frame.index == self.last_index:

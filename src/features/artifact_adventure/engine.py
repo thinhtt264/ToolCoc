@@ -34,8 +34,8 @@ class ClickGate:
     def __init__(
         self, clock: Clock, min_interval_s: float = 1.0, jitter: tuple[float, float] = (0.0, 0.2)
     ):
-        if min_interval_s < 1 or jitter[0] < 0 or jitter[1] < jitter[0]:
-            raise ValueError("Click interval must be at least one second")
+        if (min_interval_s != 0 and min_interval_s < 1) or jitter[0] < 0 or jitter[1] < jitter[0]:
+            raise ValueError("Click interval must be zero or at least one second")
         self.clock, self.min_interval_s, self.jitter = clock, min_interval_s, jitter
         self.next_at = float("-inf")
 
@@ -284,8 +284,13 @@ class Runner:
                 if match is not None:
                     return [match]
             return None
-        matches = [detector.detect(frame) for detector in entry["detectors"]]
-        return [match for match in matches if match is not None] if all(matches) else None
+        matches = []
+        for detector in entry["detectors"]:
+            match = detector.detect(frame)
+            if match is None:
+                return None
+            matches.append(match)
+        return matches
 
     def _act(self, action: dict[str, Any], match: Match, frame: Frame) -> bool:
         now = self.clock.now()

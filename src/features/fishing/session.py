@@ -29,7 +29,6 @@ from gametool.desktop.windows import (
     locate_viewport,
 )
 from gametool.features.artifact_adventure.compile import compile_runner
-from gametool.features.artifact_adventure.engine import ClickGate, Runner
 from gametool.features.fishing.runner import FishingBaitBudget, FishingBaitReader, FishingRunner
 
 
@@ -66,25 +65,18 @@ def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any
             source = AdbFrameSource(adb)
             controller = AdbInput(adb, source)
         base = resource_root()
-        click_gate: ClickGate | None = None
-
-        def make_runner() -> Runner:
-            nonlocal click_gate
-            runner = compile_runner(
-                base / "config/fishing.yaml",
-                base / "assets",
-                adb,
-                source,
-                control,
-                controller=controller,
-            )
-            if click_gate is None:
-                click_gate = runner.input.gate
-            else:
-                runner.input.gate = click_gate
-            if isinstance(runner, FishingRunner):
-                runner.bait_budget = bait_budget
-            return runner
+        runner = compile_runner(
+            base / "config/fishing.yaml",
+            base / "assets",
+            adb,
+            source,
+            control,
+            controller=controller,
+        )
+        if not isinstance(runner, FishingRunner):
+            raise TypeError("Expected a fishing flow")
+        runner.bait_budget = bait_budget
+        make_runner = runner.new_round
 
         def run_once() -> str:
             nonlocal home_confirmed

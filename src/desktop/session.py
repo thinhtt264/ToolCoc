@@ -380,6 +380,31 @@ class DesktopSettings:
     bait_stop_at: int | None = None
 
 
+@dataclass(frozen=True)
+class FishingSettings:
+    bait_stop_at: int | None = None
+
+    @classmethod
+    def parse(cls, value: str) -> FishingSettings:
+        try:
+            limit = int(value) if value.strip() else None
+        except ValueError as error:
+            raise ValueError("Bait limit must be a nonnegative integer") from error
+        if limit is not None and limit < 0:
+            raise ValueError("Bait limit must be a nonnegative integer")
+        return cls(limit)
+
+    @classmethod
+    def load(cls, path: Path) -> FishingSettings:
+        try:
+            values = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(values, dict) and values.get("bait_stop_at") is not None:
+                return cls.parse(str(values["bait_stop_at"]))
+        except (OSError, ValueError):
+            pass
+        return cls()
+
+
 class DesktopControl:
     def __init__(
         self,
@@ -446,12 +471,7 @@ class DesktopControl:
         retreat = self.retreat_at if retreat_at is None else retreat_at
         if retreat not in ("yellow", "red", "never"):
             raise ValueError("Retreat mode must be yellow, red or never")
-        try:
-            bait_limit = int(bait_stop_at.strip()) if bait_stop_at is not None and bait_stop_at.strip() else None
-        except ValueError as error:
-            raise ValueError("Bait limit must be a nonnegative integer") from error
-        if bait_limit is not None and bait_limit < 0:
-            raise ValueError("Bait limit must be a nonnegative integer")
+        bait_limit = FishingSettings.parse(bait_stop_at or "").bait_stop_at
         with self._lock:
             self.timeout_ms = timeout_ms
             self.session_interval_ms = interval_ms
@@ -506,7 +526,7 @@ def load_settings(path: Path, default_interval_ms: int = 5000) -> DesktopSetting
         return DesktopSettings(session_interval_ms=default_interval_ms)
 
 
-def save_settings(path: Path, settings: DesktopSettings) -> None:
+def save_settings(path: Path, settings: DesktopSettings | FishingSettings) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(asdict(settings)), encoding="utf-8")

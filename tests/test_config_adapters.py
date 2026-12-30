@@ -206,7 +206,10 @@ screens:
 """)
     with pytest.raises(ValueError, match="min_click_interval_ms"):
         load_flow(path, tmp_path)
-    path.write_text(path.read_text().replace("500", "1000"))
+    path.write_text(path.read_text().replace("500", "0"))
+    with pytest.raises(ValueError, match="min_click_interval_ms"):
+        load_flow(path, tmp_path)
+    path.write_text(path.read_text().replace("min_click_interval_ms: 0", "min_click_interval_ms: 1000"))
     with pytest.raises(FileNotFoundError):
         load_flow(path, tmp_path)
 
