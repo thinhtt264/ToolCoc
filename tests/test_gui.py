@@ -1722,12 +1722,29 @@ def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, 
         assert previous.instate(["disabled"]) and following.instate(["disabled"])
         assert editor.variant_for("35-36") == 1
         window.worker = SimpleNamespace(is_alive=lambda: True)
+        tab.handle_event(window, {
+            "event": "campaign_formation", "chapter": 35, "stage": 36, "variant": 2,
+            "variants": 3, "level": second.formation.level, "source_url": "", "errors": [],
+        })
+        assert window.campaign_customize_button.instate(["disabled"])
+        following.invoke()
+        assert "Lượt sau" in window.campaign_stage_var.get()
+        assert "Đội 3/3" in window.campaign_stage_var.get()
+        assert editor.active_lookup() == second
+        assert editor.preview_lookup() == load("35-36", 2)
+        previous.invoke()
+        assert "Lượt sau" not in window.campaign_stage_var.get()
         tab.handle_event(window, {"event": "campaign_manual_ready", "stage": "35-36"})
         following.invoke()
         assert editor.active_lookup() == load("35-36", 2)
         window.start_campaign()
         assert window._campaign_resume.is_set()
-        assert previous.instate(["disabled"]) and following.instate(["disabled"])
+        previous.invoke()
+        assert editor.preview_lookup() == second
+        assert editor.active_lookup() == load("35-36", 2)
+        event_pump.handle_event(window, {"event": "worker_done"})
+        assert editor.active_lookup() == second
+        assert "Lượt sau" not in window.campaign_stage_var.get()
         editor.load("1-1", load("1-1"))
         event_pump.handle_event(window, {"event": "worker_done"})
         assert previous.instate(["disabled"]) and following.instate(["disabled"])

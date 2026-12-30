@@ -152,16 +152,17 @@ def test_campaign_uses_full_existing_lineup_when_recommendation_is_missing(
 
 
 @pytest.mark.parametrize(
-    ("formation_changes", "manual", "platform"),
+    ("formation_changes", "manual", "platform", "queue_team"),
     [
-        (False, False, "darwin"),
-        (True, False, "darwin"),
-        (False, True, "darwin"),
-        (False, False, "win32"),
+        (False, False, "darwin", False),
+        (True, False, "darwin", False),
+        (False, True, "darwin", False),
+        (False, False, "win32", False),
+        (False, False, "win32", True),
     ],
 )
 def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss(
-    tmp_path, monkeypatch, formation_changes, manual, platform
+    tmp_path, monkeypatch, formation_changes, manual, platform, queue_team
 ):
     from gametool.features.campaign import runner as gui
 
@@ -176,12 +177,11 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
     window = GameToolWindow.__new__(GameToolWindow)
     window.messages = Queue()
     window.campaign_control = DesktopControl()
+    editor = window._campaign_editor = CampaignFormationSelection()
     if manual:
-        editor = CampaignFormationSelection()
         editor.load("35-35", first)
         editor.manual_enabled = True
         editor.set_cell(3, 1, TatariCatalog(assets).get("Manteeny", 1))
-        window._campaign_editor = editor
         _confirm_each_manual_prompt(window, monkeypatch)
     phase = ["deployment"]
     losses = [0]
@@ -215,6 +215,9 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
 
     def rebuild(frame, lookup, *args, **kwargs):
         rebuilt.append(lookup)
+        if queue_team and len(rebuilt) == 1:
+            editor.select("35-35", changed, 1, defer=True)
+            assert editor.active_lookup() == first
         assert kwargs["card_cache"] is loaded_card_caches[0]
         assert "verify_board" not in kwargs
         return SimpleNamespace(frame=frame, deployed=tuple(p.tatari.name for p in lookup.positions))
@@ -241,7 +244,9 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
         stage=SimpleNamespace(
             read=lambda image: (35, 35)
         ),
-        formation=lambda stage: changed if formation_changes and losses[0] else first,
+        formation=lambda stage, variant=0: (
+            changed if variant == 1 or (formation_changes and losses[0]) else first
+        ),
         board=SimpleNamespace(rank_slots=lambda *args: pytest.fail("Unexpected full board scan")),
         count=SimpleNamespace(read=lambda image: 15),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
@@ -281,14 +286,20 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
     assert losses == [1], list(window.messages.queue)
     assert len(loaded_card_caches) == 1
     assert card_cache_roots == [tmp_path / "campaign/card_cache"]
-    assert len(rebuilt) == (2 if formation_changes else 1)
+    assert len(rebuilt) == (2 if formation_changes or queue_team else 1)
     assert len(battles) == 2
     if manual:
         assert rebuilt[0].formation.board[2][0].name == "Manteeny"
     events = [item["event"] for item in window.messages.queue]
     assert "campaign_deploy" in events
     assert not (tmp_path / "campaign/output/deployment_frames").exists()
-    if not formation_changes:
+    if queue_team:
+        assert rebuilt == [first, changed]
+        assert any(
+            item["event"] == "campaign_retry" and item["losses"] == 1 and item["variant"] == 2
+            for item in window.messages.queue
+        )
+    elif not formation_changes:
         assert "campaign_formation_reused" in events
         assert any(
             item["event"] == "campaign_retry" and item["losses"] == 1
@@ -301,18 +312,30 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
         )
 
 
-def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "destination, queue_team, keep_winning, expected_variant",
+    [
+        ("35-40", False, False, 0),
+        ("35-36", True, True, 1),
+        ("35-40", True, False, 0),
+    ],
+)
+def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(
+    tmp_path, monkeypatch, destination, queue_team, keep_winning, expected_variant
+):
     from gametool.features.campaign import runner as gui
 
     assets = Path(__file__).resolve().parents[1] / "assets"
     first = resolve_campaign_positions("35-35", assets)
-    next_stage = resolve_campaign_positions("35-40", assets)
+    next_stage = resolve_campaign_positions(destination, assets, variant=expected_variant)
     assert formation_signature(first) != formation_signature(next_stage)
     deployment = Frame(np.full((960, 540, 3), 1, np.uint8), 0.0, 1)
     battle = Frame(np.full((960, 540, 3), 2, np.uint8), 0.0, 2)
     window = GameToolWindow.__new__(GameToolWindow)
     window.messages = Queue()
     window.campaign_control = DesktopControl()
+    editor = window._campaign_editor = CampaignFormationSelection()
+    editor.keep_winning = keep_winning
     phase = ["deployment"]
     stage = ["35-35"]
     deployed = []
@@ -348,7 +371,11 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(tmp_path
     def start_battle(*args):
         battles.append(stage[0])
         if len(battles) == 1:
-            stage[0] = "35-40"
+            if queue_team:
+                second = resolve_campaign_positions("35-35", assets, variant=1)
+                editor.select("35-35", second, 1, defer=True)
+                assert editor.active_lookup() == first
+            stage[0] = destination
             phase[0] = "deployment"
         else:
             window.campaign_control.stop_event.set()
@@ -360,9 +387,9 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(tmp_path
             detect=lambda image: 0.99 if image is deployment.image else None,
         ),
         stage=SimpleNamespace(read=lambda image: tuple(map(int, stage[0].split("-")))),
-        formation=lambda code: first if code == "35-35" else next_stage,
+        formation=lambda code, variant=0: resolve_campaign_positions(code, assets, variant=variant),
         board=object(),
-        count=object(),
+        count=SimpleNamespace(read=lambda image: 15),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
         retry_button=SimpleNamespace(detect=lambda image: None),
@@ -382,7 +409,8 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(tmp_path
     window.run_campaign_worker(device=(tmp_path / "adb", "one", "AVD"), output=tmp_path)
 
     assert deployed == [formation_signature(first), formation_signature(next_stage)]
-    assert battles == ["35-35", "35-40"]
+    assert battles == ["35-35", destination]
+    assert editor.variant_for(destination) == expected_variant
     assert not any(event["event"] == "campaign_retry" for event in window.messages.queue)
 
 

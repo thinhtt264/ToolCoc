@@ -45,7 +45,7 @@ def _board_portrait(root: tk.Tk, path: Path, size: int) -> tk.PhotoImage:
 
 def _render_campaign_board(self: GameToolWindow) -> None:
     try:
-        lookup = self._campaign_editor.active_lookup()
+        lookup = self._campaign_editor.preview_lookup()
     except RuntimeError:
         return
     if lookup.formation is None:
@@ -70,7 +70,7 @@ def _render_campaign_board(self: GameToolWindow) -> None:
 
 def _show_campaign_cell(self: GameToolWindow, row: int, column: int, _event: tk.Event) -> None:
     try:
-        lookup = self._campaign_editor.active_lookup()
+        lookup = self._campaign_editor.preview_lookup()
     except RuntimeError:
         return
     if lookup.formation is None:

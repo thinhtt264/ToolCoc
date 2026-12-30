@@ -537,16 +537,12 @@ def run_campaign(
                         pending_losses = None
                     loss_tracker.enter(code)
                     previous_variant = editor.variant_for(code)
-                    variant = previous_variant
+                    user_selected = editor.begin_turn(code, runtime)
+                    variant = editor.variant_for(code)
+                    lookup = editor.active_lookup()
                     checked = 0
                     while True:
-                        lookup = runtime.formation(code, variant) if variant else runtime.formation(code)
-                        if editor.manual_enabled:
-                            editor.load(code, lookup, variant)
-                            active = editor.active_lookup()
-                        else:
-                            active = lookup
-                        selected = formation_signature(active) if active.formation else None
+                        selected = formation_signature(lookup) if lookup.formation else None
                         if lookup.errors or loss_tracker.count(selected) < 3:
                             break
                         checked += 1
@@ -558,7 +554,8 @@ def run_campaign(
                             })
                             return
                         variant = (variant + 1) % lookup.variants
-                    if not editor.manual_enabled:
+                        lookup = runtime.formation(code, variant) if variant else runtime.formation(code)
+                    if checked:
                         editor.load(code, lookup, variant)
                     if pending_losses is not None:
                         reason = "retry"
@@ -645,6 +642,7 @@ def run_campaign(
                         emit({"event": "campaign_existing_lineup", "stage": code})
                     elif (
                         deployed_signature is not None
+                        and not user_selected
                         and len(deployed_signature) == 15
                         and len(signature) == 15
                         and editor.can_keep_winning(

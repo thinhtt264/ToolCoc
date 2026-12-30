@@ -55,7 +55,7 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         )
         button.pack(side="left", padx=(0, 4))
         self.campaign_variant_buttons.append(button)
-    self.campaign_stage_var = tk.StringVar(value="Bấm Tùy chỉnh rồi Start để chọn đội trước trận.")
+    self.campaign_stage_var = tk.StringVar(value="Bấm Start để đọc màn. Dùng ← → để chọn đội.")
     ttk.Label(stage_row, textvariable=self.campaign_stage_var).pack(side="left")
     self.campaign_hover_var = tk.StringVar(value="Chọn ô để xem Tatari")
     ttk.Label(stage_row, textvariable=self.campaign_hover_var, style="Muted.TLabel").pack(
@@ -112,18 +112,33 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
     self.campaign_log.column("details", width=250)
 
 
-def set_editable(self: GameToolWindow, enabled: bool) -> None:
+def _set_arrows(self: GameToolWindow, enabled: bool) -> None:
+    for button in getattr(self, "campaign_variant_buttons", ()):
+        button.configure(state="normal" if enabled else "disabled")
+
+
+def set_editable(self: GameToolWindow, enabled: bool, *, allow_queue: bool = False) -> None:
     self.campaign_customize_button.configure(state="normal" if enabled else "disabled")
     editor = self._campaign_editor
-    can_change = enabled and editor.stage is not None and editor.active_lookup().variants > 1
-    for button in self.campaign_variant_buttons:
-        button.configure(state="normal" if can_change else "disabled")
+    if enabled and editor.pending_variant is not None:
+        editor.apply_pending()
+        _show_preview(self)
+    can_choose = (enabled or allow_queue) and editor.stage is not None
+    _set_arrows(self, can_choose and editor.active_lookup().variants > 1)
 
 
 def _show_variant(
-    self: GameToolWindow, code: str, number: int, total: int, level: str, source_url: str
+    self: GameToolWindow,
+    code: str,
+    number: int,
+    total: int,
+    level: str,
+    source_url: str,
+    *,
+    pending: bool = False,
 ) -> str:
-    label = f"Màn {code} · Đội {number}/{total}"
+    prefix = "Lượt sau · " if pending else ""
+    label = f"Màn {code} · {prefix}Đội {number}/{total}"
     if level:
         label += f" · {level}"
     self.campaign_stage_var.set(label)
@@ -133,23 +148,57 @@ def _show_variant(
     return label
 
 
+def _show_preview(self: GameToolWindow) -> None:
+    editor = self._campaign_editor
+    code = editor.stage
+    if code is None:
+        return
+    lookup = editor.preview_lookup()
+    formation = lookup.formation
+    if formation is None:
+        return
+    pending = editor.pending_variant
+    variant = pending if pending is not None else editor.variant_for(code)
+    _show_variant(
+        self,
+        code,
+        variant + 1,
+        lookup.variants,
+        formation.level,
+        formation.source_url,
+        pending=pending is not None,
+    )
+    self.campaign_hover_var.set("Chọn ô để xem Tatari")
+
+
 def _change_variant(self: GameToolWindow, step: int) -> None:
     editor = self._campaign_editor
     code = editor.stage
-    if code is None or (self.worker is not None and not self._campaign_waiting_for_edit):
+    running = self.worker is not None and not self._campaign_waiting_for_edit
+    if code is None or (running and self.active_module != "campaign"):
         return
     total = editor.active_lookup().variants
     if total < 2:
         return
-    variant = (editor.variant_for(code) + step) % total
+    pending = editor.pending_variant
+    current = pending if pending is not None else editor.variant_for(code)
+    variant = (current + step) % total
     lookup = self.campaign_runtime_cache.get().formation(code, variant)
-    formation = lookup.formation
-    if formation is None:
+    if lookup.formation is None:
         self.campaign_status_var.set(f"Không tải được đội {variant + 1} cho màn {code}")
         return
-    editor.load(code, lookup, variant)
-    _show_variant(self, code, variant + 1, lookup.variants, formation.level, formation.source_url)
-    self.campaign_hover_var.set("Chọn ô để xem Tatari")
+    if not editor.select(code, lookup, variant, defer=running):
+        return
+    _show_preview(self)
+    if running:
+        message = (
+            f"Lượt sau sẽ dùng đội {variant + 1} nếu đội này vẫn được đề xuất."
+            if editor.pending_variant is not None
+            else "Đã hủy đổi đội cho lượt sau."
+        )
+        self.campaign_status_var.set(message)
+        self.append_log("Chọn đội", message, module="campaign")
+        return
     action = "Tiếp tục" if self._campaign_waiting_for_edit else "Start"
     self.campaign_status_var.set(f"Đã chọn đội {variant + 1} cho màn {code}. Bấm {action} để dùng.")
 
@@ -189,6 +238,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
             self.append_log("Chờ trận đấu", event["frame"], module="campaign")
             self.append_log("Chẩn đoán", event["diagnosis"], module="campaign")
         case "campaign_formation_missing":
+            _set_arrows(self, False)
             code = f"{event['chapter']}-{event['stage']}"
             self.campaign_status_var.set(f"Đã đọc màn {code}; chưa có đội hình đề xuất")
             self.campaign_stage_var.set(f"Màn {code}: chưa có đội hình lưu sẵn")
@@ -203,6 +253,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
             )
             self.append_log("Chẩn đoán", event["diagnosis"], module="campaign")
         case "campaign_existing_lineup":
+            _set_arrows(self, False)
             self.campaign_stage_var.set(f"Màn {event['stage']} · Đội hình hiện tại")
             self._campaign_source_url = ""
             self.campaign_source_var.set("")
@@ -213,6 +264,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 module="campaign",
             )
         case "campaign_formation":
+            _set_arrows(self, event.get("variants", 1) > 1)
             code = f"{event['chapter']}-{event['stage']}"
             self.campaign_status_var.set(f"Đã nạp đội hình đề xuất cho màn {code}")
             label = _show_variant(
@@ -224,6 +276,10 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 event["source_url"],
             )
             self.append_log("Đội hình", label, module="campaign")
+            # A click can arrive between the worker's selection and this queued event.
+            editor = getattr(self, "_campaign_editor", None)
+            if editor is not None and editor.pending_variant is not None:
+                _show_preview(self)
             for error in event["errors"]:
                 self.append_log("Nguồn lỗi", error, module="campaign")
         case "campaign_manual_ready":

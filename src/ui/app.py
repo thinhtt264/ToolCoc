@@ -534,7 +534,7 @@ class GameToolWindow:
             self._campaign_waiting_for_edit = False
             self._campaign_resume.set()
             self.campaign_start_button.configure(text="Start", state="disabled")
-            campaign.set_editable(self, False)
+            campaign.set_editable(self, False, allow_queue=True)
             self.campaign_status_var.set("Đang áp dụng đội hình đã chọn...")
             return
         if self.worker is not None:
