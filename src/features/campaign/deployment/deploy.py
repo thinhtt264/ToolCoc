@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from gametool.core import Frame, FrameSource, InputController, Point
+from gametool.display_profiles import RosterLayout
 from gametool.features.campaign.card_cache import CampaignCardCache
 from gametool.features.campaign.deployment.recall import (
     CampaignBoardDetector,
@@ -59,38 +60,36 @@ def _same_roster(first: np.ndarray, second: np.ndarray) -> bool:
     return float(np.mean(cv2.absdiff(_roster(first), _roster(second)))) < 3
 
 
-def _visible_cards(image: np.ndarray) -> tuple[Point, ...]:
-    """Recover card centers even when level labels break their top borders."""
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    top_border = gray[594, :] < 70
-    bottom_border = gray[694, :] < 70
-    runs = np.flatnonzero(np.diff(np.r_[False, top_border, False])).reshape(-1, 2)
+def _border_anchors(border: np.ndarray, offset: int = 0) -> list[int]:
+    runs = np.flatnonzero(np.diff(np.r_[False, border, False])).reshape(-1, 2)
     anchors = [
-        (int(left) + int(right)) // 2
+        (int(left) + int(right)) // 2 + offset
         for left, right in runs
         if right - left >= 55 and left >= 10 and right <= 500
     ]
-    if len(anchors) < 2:
-        # Checked cards have a narrower dark border than available cards.
-        anchors = [
-            (int(left) + int(right)) // 2 + 16
-            for left, right in runs
-            if 45 <= right - left < 55 and left >= 10 and right <= 500
-        ]
-    if len(anchors) < 2:
-        # Level labels can cover the top borders; use the second row instead.
-        runs = np.flatnonzero(np.diff(np.r_[False, bottom_border, False])).reshape(-1, 2)
-        anchors = [
-            (int(left) + int(right)) // 2 - 1
-            for left, right in runs
-            if right - left >= 55 and left >= 10 and right <= 500
-        ]
-        if len(anchors) < 2:
-            anchors = [
-                (int(left) + int(right)) // 2 + 16
-                for left, right in runs
-                if 45 <= right - left < 55 and left >= 10 and right <= 500
-            ]
+    if len(anchors) >= 2:
+        return anchors
+    # Checked cards have a narrower dark border than available cards.
+    return [
+        (int(left) + int(right)) // 2 + 16
+        for left, right in runs
+        if 45 <= right - left < 55 and left >= 10 and right <= 500
+    ]
+
+
+def _visible_cards(image: np.ndarray, layout: RosterLayout | None = None) -> tuple[Point, ...]:
+    """Recover card centers even when level labels break their top borders."""
+    layout = layout or RosterLayout()
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    bottom_border = gray[layout.bottom_row, :] < 70
+    for row in layout.top_rows:
+        top_border = gray[row, :] < 70
+        anchors = _border_anchors(top_border)
+        if len(anchors) >= 2:
+            break
+    else:
+        # Level labels can cover the top borders. Use the second row instead.
+        anchors = _border_anchors(bottom_border, offset=-1)
     if len(anchors) < 2:
         return tuple(Point(x, y) for y in (645, 745) for x in anchors)
     first = anchors[0]

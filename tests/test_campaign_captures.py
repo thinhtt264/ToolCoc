@@ -23,6 +23,43 @@ def runtime():
     return CampaignRuntime(Path(__file__).resolve().parents[1] / "assets")
 
 
+def test_campaign_66_14_recognizes_both_available_cards_in_first_grass_column(runtime):
+    from gametool.desktop.session import check_resolution
+    from gametool.features.campaign.deployment.deploy import _identify_roster_card, _visible_cards
+    from gametool.features.campaign.deployment.direct import _fully_visible
+
+    image = cv2.imread(str(Path(__file__).parent / "fixtures/campaign_66-14_grass.png"))
+    recognized = set()
+    layout = check_resolution(720, 1280, 320).roster
+    cards = _visible_cards(image, layout)
+    assert [point.x for point in cards[:5]] == [55, 144, 233, 322, 411]
+    for point in cards:
+        if not _fully_visible(image, point):
+            continue
+        card = _identify_roster_card(image, point, runtime.board, "grass")
+        if card is not None:
+            recognized.add((point.y, card.name, card.tier))
+
+    assert {(645, "Orchitoria", 4), (745, "Hyphoria", 3)} <= recognized
+
+
+def test_campaign_66_14_keeps_first_column_on_refresh_and_retry(runtime, monkeypatch):
+    from gametool.core import Point
+    from gametool.desktop.session import check_resolution
+    from gametool.features.campaign.deployment import direct
+
+    image = cv2.imread(str(Path(__file__).parent / "fixtures/campaign_66-14_grass.png"))
+    layout = check_resolution(720, 1280, 320).roster
+    monkeypatch.setattr(direct.time, "monotonic", lambda: 10.0)
+    before = Frame(image, 9.8, 1)
+    fresh = Frame(image.copy(), 10.0, 2)
+    for name, y in (("Orchitoria", 645), ("Hyphoria", 745)):
+        point = Point(55, y)
+        assert direct._drag_refresh_issue(before, fresh, point, layout) is None
+        card = runtime.catalog.find_name(name)[0]
+        assert direct._available_roster_card(image, runtime.board, "grass", card, layout) == point
+
+
 def test_campaign_stage_39_30_distinguishes_nine_from_zero(runtime):
     image = cv2.imread(str(Path(__file__).parent / "fixtures/campaign_39-30_stage_unknown.png"))
     assert runtime.stage.read(image) == (39, 30)

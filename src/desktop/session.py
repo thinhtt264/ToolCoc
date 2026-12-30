@@ -19,6 +19,7 @@ import cv2
 from gametool.core import Frame, InputController, Point, TextInputController, ZoomInputController
 from gametool.desktop.adapters import AdbClient
 from gametool.desktop.capture_diagnostics import CaptureMonitor, CaptureTrace
+from gametool.display_profiles import DISPLAY_PROFILES, DisplayProfile
 from gametool.features.artifact_adventure.engine import Runner
 from gametool.features.fishing.runner import FishingRunner
 
@@ -341,15 +342,16 @@ class DisplayConfigurationError(ValueError):
         }
 
 
-def check_resolution(width: int, height: int, density: int | None = None) -> None:
-    profiles = {(1080, 1920): 480, (900, 1600): 400, (720, 1280): 320, (540, 960): 240}
-    expected = profiles.get((width, height))
-    if expected is not None and (density is None or density == expected):
-        return
+def check_resolution(width: int, height: int, density: int | None = None) -> DisplayProfile:
+    profile = DISPLAY_PROFILES.get((width, height))
+    if profile is not None and (density is None or density == profile.dpi):
+        return profile
     actual = f"{width}×{height}"
     if density is not None:
         actual += f" · {density} DPI"
-    supported = "\n".join(f"• {w}×{h} · {dpi} DPI" for (w, h), dpi in profiles.items())
+    supported = "\n".join(
+        f"• {w}×{h} · {item.dpi} DPI" for (w, h), item in DISPLAY_PROFILES.items()
+    )
     raise DisplayConfigurationError(
         f"GameTool không hỗ trợ cấu hình {actual}.\n\n"
         f"Chỉ hỗ trợ màn hình dọc với các cấu hình sau\n{supported}\n\n"

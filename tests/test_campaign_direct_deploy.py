@@ -840,7 +840,7 @@ def test_direct_deploy_scrolls_before_using_clipped_card(monkeypatch):
     monkeypatch.setattr(direct, "RECALL_STABILITY_INTERVAL_S", 0)
     monkeypatch.setattr(direct, "_scroll_roster", scroll)
     monkeypatch.setattr(
-        direct, "_visible_cards", lambda _: (Point(276 if scrolled else 499, 645),)
+        direct, "_visible_cards", lambda _, layout: (Point(276 if scrolled else 499, 645),)
     )
     outcome = direct.deploy_formation_direct(frame, lookup, source, controller, board, reader)
     assert scrolled and outcome.deployed == ("Pandaroot",)
@@ -1902,7 +1902,7 @@ def test_direct_deploy_relocates_roster_card_before_drag_retry(monkeypatch):
     monkeypatch.setattr(
         campaign_direct_deploy,
         "_available_roster_card",
-        lambda image, board, element, card: Point(365, 645),
+        lambda image, board, element, card, layout: Point(365, 645),
     )
 
     outcome = campaign_direct_deploy.deploy_formation_direct(
@@ -2018,7 +2018,7 @@ def test_direct_deploy_rechecks_roster_card_after_reversing_scroll(monkeypatch, 
         calls.append(point)
         return next(identities)
 
-    monkeypatch.setattr(campaign_direct_deploy, "_visible_cards", lambda image: (Point(276, 645),))
+    monkeypatch.setattr(campaign_direct_deploy, "_visible_cards", lambda image, layout: (Point(276, 645),))
     monkeypatch.setattr(campaign_direct_deploy, "_identify_roster_card", identify)
     monkeypatch.setattr(
         campaign_direct_deploy,
@@ -2042,7 +2042,7 @@ def test_direct_deploy_distinguishes_missing_family_after_final_scan(monkeypatch
     from gametool.tatari_assets import TatariCatalog
     wrong = TatariCatalog(Path(__file__).resolve().parents[1] / "assets").find_name("Snapshade")[0]
     point = Point(42 if scan == "edge_only" else 276, 645)
-    monkeypatch.setattr(direct, "_visible_cards", lambda image: (point,))
+    monkeypatch.setattr(direct, "_visible_cards", lambda image, layout: (point,))
     monkeypatch.setattr(
         direct, "_identify_roster_card", lambda *args: None if scan == "unreadable" else wrong
     )
@@ -2069,7 +2069,7 @@ def test_direct_deploy_rechecks_last_roster_page_before_reporting_missing(monkey
         calls.append(point)
         return next(identities)
 
-    monkeypatch.setattr(campaign_direct_deploy, "_visible_cards", lambda image: (Point(276, 645),))
+    monkeypatch.setattr(campaign_direct_deploy, "_visible_cards", lambda image, layout: (Point(276, 645),))
     monkeypatch.setattr(campaign_direct_deploy, "_identify_roster_card", identify)
     monkeypatch.setattr(
         campaign_direct_deploy,
@@ -2115,7 +2115,7 @@ def test_direct_deploy_rechecks_card_position_after_roster_animation(monkeypatch
     monkeypatch.setattr(
         campaign_direct_deploy,
         "_visible_cards",
-        lambda image: (Point(300, 645),) if image is shifted else (Point(276, 645),),
+        lambda image, layout: (Point(300, 645),) if image is shifted else (Point(276, 645),),
     )
     monkeypatch.setattr(campaign_direct_deploy, "_identify_roster_card", identify)
     monkeypatch.setattr(campaign_direct_deploy, "_new_slot", lambda _before, _after, _board: (3, 2))
@@ -2244,7 +2244,7 @@ def test_direct_deploy_scans_cards_revealed_while_scrolling_back(monkeypatch):
     monkeypatch.setattr(campaign_direct_deploy, "_wait_for_roster", lambda _source, current: current)
     monkeypatch.setattr(campaign_direct_deploy, "_new_slot", lambda _before, _after, _board: (3, 2))
     monkeypatch.setattr(
-        campaign_direct_deploy, "_visible_cards", lambda _image: (Point(276, 645),)
+        campaign_direct_deploy, "_visible_cards", lambda _image, layout: (Point(276, 645),)
     )
     monkeypatch.setattr(
         campaign_direct_deploy,

@@ -10,6 +10,7 @@ from functools import lru_cache
 import cv2
 import numpy as np
 from gametool.core import Frame, FrameSource, InputController, Point
+from gametool.display_profiles import RosterLayout
 from gametool.features.campaign.board.assignment import campaign_board_candidate_positions
 from gametool.features.campaign.card_cache import CampaignCardCache
 from gametool.features.campaign.deployment.arrange import arrange_formation
@@ -139,7 +140,9 @@ def _same_card(before: np.ndarray, after: np.ndarray, point: Point) -> bool:
     )
 
 
-def _drag_refresh_issue(before: Frame, fresh: Frame | None, point: Point) -> str | None:
+def _drag_refresh_issue(
+    before: Frame, fresh: Frame | None, point: Point, layout: RosterLayout | None = None
+) -> str | None:
     """Check continuity of an already verified card without trusting a new label."""
     if fresh is None:
         return "missing_frame"
@@ -148,7 +151,7 @@ def _drag_refresh_issue(before: Frame, fresh: Frame | None, point: Point) -> str
     if time.monotonic() - fresh.timestamp > 0.15:
         return "refresh_too_old"
     if not any(
-        abs(p.x - point.x) <= 3 and p.y == point.y for p in _visible_cards(fresh.image)
+        abs(p.x - point.x) <= 3 and p.y == point.y for p in _visible_cards(fresh.image, layout)
     ):
         return "card_moved"
     if _card_is_deployed(fresh.image, point):
@@ -316,8 +319,9 @@ def _available_roster_card(
     board: CampaignBoardDetector,
     element: str,
     card: TatariReference,
+    layout: RosterLayout | None = None,
 ) -> Point | None:
-    for point in _visible_cards(image):
+    for point in _visible_cards(image, layout):
         if not _fully_visible(image, point) or _card_is_deployed(image, point):
             continue
         found = _identify_roster_card(image, point, board, element, None)
@@ -694,6 +698,7 @@ def _recover_filter(
     reader: CampaignDeploymentCountReader,
     should_stop: Callable[[], bool],
     confirmed: Frame | None = None,
+    layout: RosterLayout | None = None,
 ) -> Frame:
     """Recover the selected tab without recalling cards already placed."""
     started = time.monotonic()
@@ -723,10 +728,10 @@ def _recover_filter(
         if selected == (x,):
             unchanged = previous_roster is not None and _same_roster(previous_roster, fresh.image)
             ready = not prior or unchanged or not _same_roster(frame.image, fresh.image)
-            if ready and _visible_cards(fresh.image):
+            if ready and _visible_cards(fresh.image, layout):
                 measure("filter_recovery", result="reselected" if tapped else "rechecked")
                 return fresh
-        elif not tapped and poll >= 1 and len(selected) <= 1 and _visible_cards(fresh.image):
+        elif not tapped and poll >= 1 and len(selected) <= 1 and _visible_cards(fresh.image, layout):
             controller.tap(Point(x, 835))
             tapped = True
         time.sleep(0.03)
@@ -846,6 +851,7 @@ def deploy_formation_direct(
     card_cache: CampaignCardCache | None = None,
     max_duration_s: float = 300,
     verify_board: bool = False,
+    layout: RosterLayout | None = None,
 ) -> DirectDeploymentOutcome:
     """Recall once, then drag each identified roster card to its proposed cell."""
     if lookup.formation is None:
@@ -960,7 +966,7 @@ def deploy_formation_direct(
             elif selected or not _same_roster(confirmed_filter.image, current.image):
                 confirmed_filter = _recover_filter(
                     source, controller, current, filter_x, count, count_reader, should_stop,
-                    confirmed_filter,
+                    confirmed_filter, layout,
                 )
                 seen_cards.clear()
                 direction = -1
@@ -969,7 +975,7 @@ def deploy_formation_direct(
             board.portraits.native = (
                 (current.image, current.roster_strip) if current.roster_strip is not None else None
             )
-            cards = _visible_cards(current.image)
+            cards = _visible_cards(current.image, layout)
             scan_started = time.perf_counter()
             measure("scan", element=group.element, visible=len(cards), remaining=len(wanted))
             if not cards:
@@ -1030,7 +1036,7 @@ def deploy_formation_direct(
                         _card_is_deployed(fresh.image, point)
                         or not any(
                             abs(visible.x - point.x) <= 3 and visible.y == point.y
-                            for visible in _visible_cards(fresh.image)
+                            for visible in _visible_cards(fresh.image, layout)
                         )
                         or float(np.mean(cv2.absdiff(portrait, fresh_portrait))) >= 12
                     ):
@@ -1077,7 +1083,7 @@ def deploy_formation_direct(
                         and time.monotonic() - before.timestamp > 0.15
                     ):
                         refreshed = source.latest()
-                        rescan = _drag_refresh_issue(before, refreshed, point)
+                        rescan = _drag_refresh_issue(before, refreshed, point, layout)
                         if rescan or refreshed is None:
                             break
                         before = current = refreshed
@@ -1108,7 +1114,7 @@ def deploy_formation_direct(
                         else:
                             confirmed_filter = _recover_filter(
                                 source, controller, before, filter_x, count, count_reader,
-                                should_stop, confirmed_filter,
+                                should_stop, confirmed_filter, layout,
                             )
                             direction = -1
                             final_rescan = False
@@ -1337,7 +1343,7 @@ def deploy_formation_direct(
                         current = retry_frame
                         measure("retry", attempt=drag_number + 2, family=family)
                         refreshed_point = _available_roster_card(
-                            current.image, board, group.element, card
+                            current.image, board, group.element, card, layout
                         )
                         if refreshed_point is None:
                             rescan = "retry_card_missing"

@@ -764,6 +764,34 @@ def test_campaign_checks_card_against_any_confident_board_identity(
     assert len(cache_calls) == (1 if board_name is None else 0)
 
 
+@pytest.mark.parametrize(
+    ("size", "dpi", "centers"),
+    [
+        ((1080, 1920), 480, [54, 143]),
+        ((900, 1600), 400, [54, 143]),
+        ((720, 1280), 320, [63, 152]),
+        ((540, 960), 240, [54, 143]),
+    ],
+)
+def test_roster_uses_android_resolution_and_falls_back_on_broken_borders(size, dpi, centers):
+    from gametool.desktop.session import check_resolution
+
+    layout = check_resolution(*size, dpi).roster
+    image = np.full((960, 540, 3), 255, np.uint8)
+    for x in (54, 143):
+        image[594, x - 35:x + 35] = 0
+        image[595, x - 26:x + 44] = 0
+    assert [p.x for p in _visible_cards(image, layout) if p.y == 645] == centers
+
+    image[595, 100:] = 255
+    assert [p.x for p in _visible_cards(image, layout) if p.y == 645] == [54, 143]
+
+    image[594] = 255
+    for x in (55, 144):
+        image[694, x - 35:x + 35] = 0
+    assert [p.x for p in _visible_cards(image, layout) if p.y == 645] == [54, 143]
+
+
 def test_campaign_roster_card_centers_follow_horizontal_scroll():
     image = cv2.imread(str(Path(__file__).resolve().parent / "fixtures/campaign_deployed_12.png"))
     assert image is not None

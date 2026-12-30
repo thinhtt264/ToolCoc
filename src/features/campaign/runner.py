@@ -87,8 +87,8 @@ def run_campaign(
         controller: InputController
         fallback_source: AdbFrameSource | None = None
         fallback_input: AdbInput | None = None
+        framebuffer_size = checked_framebuffer(adb, density) if fast_capture else None
         if fast_capture:
-            checked_framebuffer(adb, density)
             window = select_ldplayer_window(find_ldplayer_windows())
             viewport = locate_viewport(root_hwnd=window.hwnd)
             window_input = PostMessageInput(viewport, delay_s=0.01)
@@ -153,8 +153,9 @@ def run_campaign(
                     continue
                 capture_deadline = time.monotonic() + 10
                 last_frame = frame
-                if not fast_capture:
-                    check_resolution(source.raw_width, source.raw_height, density)
+                # WGC reports the window dimensions, not the Android display.
+                size = framebuffer_size or (source.raw_width, source.raw_height)
+                profile = check_resolution(*size, density)
                 now = time.monotonic()
                 unlock = getattr(runtime, "unlock", None)
                 reward_received = (
@@ -680,6 +681,7 @@ def run_campaign(
                                     {"event": "campaign_deploy_progress", "message": message}
                                 ),
                                 card_cache=card_cache,
+                                layout=profile.roster,
                             )
                             completed = True
                         except InterruptedError:

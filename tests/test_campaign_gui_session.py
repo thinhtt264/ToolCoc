@@ -514,6 +514,66 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     assert old.read_text() == original
 
 
+@pytest.mark.parametrize("backend", ["adb", "wgc"])
+def test_campaign_uses_android_size_for_roster_even_in_a_smaller_window(
+    tmp_path, monkeypatch, backend
+):
+    from gametool.features.campaign import runner
+    from gametool.features.campaign.deployment.deploy import _visible_cards
+    from gametool.vision.templates import FrameNormalizer
+
+    root = Path(__file__).resolve().parents[1]
+    image = cv2.imread(str(root / "tests/fixtures/campaign_66-14_grass.png"))
+    lookup = resolve_campaign_positions("66-14", root / "assets")
+    control = DesktopControl()
+    centers = []
+
+    class Source:
+        raw_width, raw_height = (540, 960) if backend == "wgc" else (720, 1280)
+
+        def __init__(self, *args, **kwargs):
+            self.normalizer = FrameNormalizer()
+
+        def start(self):
+            pass
+
+        def latest(self):
+            return Frame(image, 0, 1)
+
+        def stop(self):
+            pass
+
+    def deploy(frame, *args, layout, **kwargs):
+        centers.extend(point.x for point in _visible_cards(frame.image, layout) if point.y == 645)
+        raise InterruptedError
+
+    runtime = SimpleNamespace(
+        home=SimpleNamespace(deployment_bar_visible=lambda image: True, detect=lambda image: 0.99),
+        stage=SimpleNamespace(read=lambda image: (66, 14)),
+        formation=lambda stage: lookup,
+        board=object(),
+        count=SimpleNamespace(read=lambda image: 6),
+        save_diagnosis=lambda *args: tmp_path / "diagnosis.json",
+    )
+    adb = SimpleNamespace(display_density=lambda: 320, framebuffer_size=lambda: (720, 1280))
+    monkeypatch.setattr(runner, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(runner, "AdbClient", lambda *args: adb)
+    monkeypatch.setattr(runner, "AdbFrameSource", Source)
+    monkeypatch.setattr(runner, "WgcSource", Source)
+    monkeypatch.setattr(runner, "find_ldplayer_windows", lambda: [SimpleNamespace(hwnd=1)])
+    monkeypatch.setattr(runner, "locate_viewport", lambda **kwargs: object())
+    monkeypatch.setattr(runner, "PostMessageInput", lambda *args, **kwargs: object())
+    device = (tmp_path / "adb", "one", "LDPlayer")
+    monkeypatch.setattr(runner, "discover_ldplayer", lambda: device)
+    monkeypatch.setattr(runner, "deploy_formation_direct", deploy)
+    events = []
+    runner.run_campaign(
+        control, events.append, cache=SimpleNamespace(get=lambda: runtime),
+        device=device if backend == "adb" else None, output=tmp_path, retry_after_error=False,
+    )
+    assert centers[:5] == [55, 144, 233, 322, 411], events
+
+
 @pytest.mark.parametrize("missing", [False, True])
 def test_campaign_gui_does_not_start_battle_after_failed_first_rebuild(tmp_path, monkeypatch, missing):
     from gametool.features.campaign import runner as gui

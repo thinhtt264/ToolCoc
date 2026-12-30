@@ -1,5 +1,16 @@
 # Nhận diện và kiểm tra triển khai Chiến dịch
 
+## Hiệu chỉnh vị trí thẻ theo độ phân giải
+
+[Danh sách cấu hình](../src/display_profiles.py) ghép độ phân giải Android với DPI và
+các dòng dò viền thẻ trên ảnh đã chuẩn hóa về 540×960. Khi chụp cửa sổ bằng WGC,
+tool vẫn dùng độ phân giải Android do ADB xác nhận.
+
+Cấu hình 720×1280, 320 DPI ưu tiên dòng 595. Nếu không xác định được ít nhất hai
+tâm cột, tool thử dòng 594 rồi mới dùng hàng dưới ở dòng 694. Ba cấu hình còn lại
+giữ thứ tự 594 rồi 694. Khi hiệu chỉnh thêm một độ phân giải, đặt `RosterLayout`
+riêng cho cặp đó và giữ nguyên giá trị mặc định để tránh ảnh hưởng 1080×1920, 480 DPI.
+
 ## Quy tắc chọn thẻ
 
 Đội hình mẫu xác định **family** và ô (hàng, cột). Chọn một Tatari có cùng family trong túi;
