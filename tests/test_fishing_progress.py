@@ -77,6 +77,7 @@ def test_fishing_bait_reader_reads_532_from_small_window_capture():
         ("fishing_bait_1696_unreadable.png", 1696),
         ("fishing_bait_1695_unreadable.png", 1695),
         ("fishing_bait_825_unreadable.png", 825),
+        ("fishing_bait_435_unreadable.png", 435),
         ("fishing_bait_80_pause.png", 80),
     ],
 )
@@ -98,16 +99,21 @@ def test_fishing_bait_reader_reads_20_from_emulator_screenshot():
 
 
 @pytest.mark.parametrize(
-    ("fixture", "expected"),
-    [("fishing_bait_1696_unreadable.png", 1696), ("fishing_bait_1695_unreadable.png", 1695)],
+    ("fixture", "expected", "brightness", "quality"),
+    [
+        ("fishing_bait_1696_unreadable.png", 1696, 0.85, 55),
+        ("fishing_bait_1695_unreadable.png", 1695, 0.85, 55),
+        ("fishing_bait_435_unreadable.png", 435, 0.85, 55),
+        ("fishing_bait_435_unreadable.png", 435, 1.0, 85),
+    ],
 )
-def test_fishing_bait_reader_reads_dim_rescaled_capture(fixture, expected):
+def test_fishing_bait_reader_reads_rescaled_capture(fixture, expected, brightness, quality):
     image = cv2.imread(str(Path(__file__).parent / "fixtures" / fixture))
     assert image is not None
     image = FrameNormalizer().normalize(
-        cv2.resize(cv2.convertScaleAbs(image, alpha=0.85), (824, 1464))
+        cv2.resize(cv2.convertScaleAbs(image, alpha=brightness), (824, 1464))
     )
-    encoded, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 55])
+    encoded, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
     assert encoded
     image = cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
 
@@ -132,6 +138,7 @@ def test_fishing_bait_reader_keeps_closed_four_glyph():
         ("fishing_bait_1696_unreadable.png", 1696),
         ("fishing_bait_1695_unreadable.png", 1695),
         ("fishing_bait_825_unreadable.png", 825),
+        ("fishing_bait_435_unreadable.png", 435),
         ("fishing_bait_80_pause.png", 80),
     ],
 )

@@ -125,20 +125,26 @@ class FishingBaitReader:
                                 continue
                             samples.append(
                                 (
-                                    cv2.resize(crop, (24, 32), interpolation=cv2.INTER_NEAREST),
+                                    self._normalize_digit(crop),
                                     holes,
                                     crop.shape[1] / crop.shape[0],
                                 )
                             )
 
-    def _digit(self, glyph: np.ndarray) -> str | None:
+    @staticmethod
+    def _normalize_digit(glyph: np.ndarray) -> np.ndarray:
+        # Sample pixel centers so unequal source widths don't shift thin strokes
+        # relative to the template. Keep the mask binary for the L1 comparison.
+        return cv2.resize(glyph, (24, 32), interpolation=cv2.INTER_NEAREST_EXACT)
+
+    def _digit(self, glyph: np.ndarray, *, min_margin: float = 0.01) -> str | None:
         contours, hierarchy = cv2.findContours(glyph, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
         holes = (
             sum(1 for item in hierarchy[0] if item[3] >= 0)
             if contours and hierarchy is not None
             else 0
         )
-        normalized = cv2.resize(glyph, (24, 32), interpolation=cv2.INTER_NEAREST)
+        normalized = self._normalize_digit(glyph)
         scores = sorted(
             (
                 max(
@@ -155,7 +161,7 @@ class FishingBaitReader:
         )
         scores.reverse()
         if not scores or scores[0][0] < 0.68 or (
-            len(scores) > 1 and scores[0][0] - scores[1][0] < 0.01
+            len(scores) > 1 and scores[0][0] - scores[1][0] < min_margin
         ):
             return None
         return scores[0][1]
@@ -216,7 +222,8 @@ class FishingBaitReader:
             return None
         digits = []
         for x, y, width, height in glyphs:
-            digit = self._digit(binary[y : y + height, x : x + width])
+            # The multiplier uses one mask, without the counter's cross-threshold vote.
+            digit = self._digit(binary[y : y + height, x : x + width], min_margin=0.02)
             if digit is None:
                 return None
             digits.append(digit)
