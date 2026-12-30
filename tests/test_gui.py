@@ -37,6 +37,9 @@ def test_main_window_links_and_donate_popup(monkeypatch, tmp_path):
         root.update_idletasks()
         assert window.free_badge.itemcget("label", "text") == "Tool miễn phí"
         assert window.free_badge.winfo_ismapped()
+        assert not any(
+            isinstance(child, ttk.Combobox) for child in window.facebook_button.master.winfo_children()
+        )
         button = window.telegram_button
         assert button.itemcget("label", "text") == "Lấy tool trên Telegram"
         assert button.winfo_ismapped()
@@ -119,15 +122,18 @@ def test_campaign_home_log_identifies_formation_screen():
 
 
 @pytest.mark.parametrize(
-    ("size", "density", "expected"),
+    ("size", "density"),
     [
-        ((1080, 2400), 480, "actual framebuffer is 1080x2400"),
-        ((1080, 1920), 320, "actual Android density is 320 DPI"),
+        ((810, 1440), 360), ((1080, 2400), 480),
+        ((1080, 1920), 320), ((900, 1600), 320), ((720, 1280), 240), ((540, 960), 480),
+        ((1920, 1080), 480), ((1600, 900), 400), ((1280, 720), 320), ((960, 540), 240),
     ],
 )
 def test_gui_preflight_blocks_invalid_ldplayer_without_engine_or_tracking(
-    monkeypatch, size, density, expected
+    monkeypatch, size, density
 ):
+    from gametool.ui.event_pump import handle_event
+
     class Thread:
         def __init__(self, *, target, **_kwargs):
             self.target = target
@@ -160,10 +166,35 @@ def test_gui_preflight_blocks_invalid_ldplayer_without_engine_or_tracking(
     assert ran == []
     events = list(window.messages.queue)
     assert [event["event"] for event in events] == ["preflight_error", "worker_done"]
-    assert expected in events[0]["reason"]
+    alerts = []
+    monkeypatch.setattr(
+        "tkinter.messagebox.showerror",
+        lambda title, text, parent: alerts.append((title, text, parent)),
+    )
+    window.root = object()
+    window.status_var = SimpleNamespace(set=lambda value: None)
+    window.append_log = lambda *args: None
+    handle_event(window, events[0])
+    assert len(alerts) == 1
+    title, message, parent = alerts[0]
+    assert "LDPlayer" in title and parent is window.root
+    assert f"{size[0]}×{size[1]} · {density} DPI" in message
+    assert "màn hình dọc" in message
+    assert [line for line in message.splitlines() if line.startswith("•")] == [
+        "• 1080×1920 · 480 DPI",
+        "• 900×1600 · 400 DPI",
+        "• 720×1280 · 320 DPI",
+        "• 540×960 · 240 DPI",
+    ]
 
 
-def test_gui_preflight_starts_engine_only_after_valid_display_and_respects_stop(monkeypatch):
+@pytest.mark.parametrize(
+    ("size", "density"),
+    [((1080, 1920), 480), ((900, 1600), 400), ((720, 1280), 320), ((540, 960), 240)],
+)
+def test_gui_preflight_starts_engine_only_after_valid_display_and_respects_stop(
+    monkeypatch, size, density
+):
     class Thread:
         def __init__(self, *, target, **_kwargs):
             self.target = target
@@ -176,10 +207,10 @@ def test_gui_preflight_starts_engine_only_after_valid_display_and_respects_stop(
             pass
 
         def framebuffer_size(self):
-            return 1080, 1920
+            return size
 
         def display_density(self):
-            return 480
+            return density
 
     monkeypatch.setattr("gametool.ui.session.discover_ldplayer", lambda: (Path("adb"), "one", "LDPlayer"))
     monkeypatch.setattr("gametool.ui.session.AdbClient", Adb)
@@ -197,6 +228,20 @@ def test_gui_preflight_starts_engine_only_after_valid_display_and_respects_stop(
     window._start_checked_worker(lambda: ran.append(True), "worker", stopped)
     assert ran == [True]
     assert [event["event"] for event in window.messages.queue] == ["stopped", "worker_done"]
+
+
+def test_ready_status_uses_actual_display_density():
+    from gametool.ui.event_pump import handle_event
+
+    window = object.__new__(GameToolWindow)
+    status = []
+    logs = []
+    window.status_var = SimpleNamespace(set=status.append)
+    window.append_log = lambda title, detail: logs.append(detail)
+    handle_event(window, {"event": "ready", "resolution": "720x1280", "density": 320,
+                          "timeout_ms": 5000})
+    assert "720 × 1280 · 320 DPI" in status[0]
+    assert "720 × 1280 · 320 DPI" in logs[0]
 
 
 def test_campaign_source_link_opens_formation_url_and_clears_when_missing(monkeypatch):
@@ -967,7 +1012,10 @@ def test_campaign_worker_retries_still_visible_chapter_battle_button_with_adb(tm
             pass
 
         def display_density(self):
-            return 480
+            return 400
+
+        def framebuffer_size(self):
+            return 900, 1600
 
     def input_for(backend, source=None):
         def tap(point):
@@ -1066,7 +1114,10 @@ def test_campaign_worker_retries_still_visible_boss_button_with_adb(tmp_path, mo
             pass
 
         def display_density(self):
-            return 480
+            return 400
+
+        def framebuffer_size(self):
+            return 900, 1600
 
     def input_for(backend):
         def tap(point):
@@ -1163,6 +1214,9 @@ def test_campaign_worker_retries_continue_until_victory_screen_disappears(
 
         def display_density(self):
             return 480
+
+        def framebuffer_size(self):
+            return 1080, 1920
 
     def input_for(backend):
         def tap(point):

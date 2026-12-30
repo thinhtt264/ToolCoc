@@ -231,7 +231,7 @@ class GameToolWindow:
         info_row = ttk.Frame(content)
         info_row.pack(fill="x", pady=(0, 10))
         self.standard_label = ttk.Label(
-            info_row, text="LDPlayer · 1080 × 1920 · 480 DPI", style="Muted.TLabel"
+            info_row, text="LDPlayer · Tự nhận diện màn hình dọc", style="Muted.TLabel"
         )
         self.standard_label.pack(side="left")
         self.facebook_button = RoundedButton(

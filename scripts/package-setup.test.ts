@@ -45,10 +45,10 @@ test("installer copies onedir tree and only auto-launches after updater install"
   expect(script).toContain("and FileExists(AddBackslash(InstallLocation) + 'GameTool.exe')");
 });
 
-test("installer removes stale GameTool version metadata before copying the new build", () => {
+test("an interrupted update preserves metadata needed by the previous executable", () => {
   const script = readFileSync(join(import.meta.dir, "game-tool.iss"), "utf8");
-  expect(script).toContain('[InstallDelete]\nType: filesandordirs; Name: "{app}\\_internal\\gametool-*.dist-info"');
-  expect(script.indexOf("[InstallDelete]")).toBeLessThan(script.indexOf("[Files]"));
+  const cleanup = script.split("[InstallDelete]")[1]?.split("[Files]")[0];
+  expect(cleanup).not.toContain("gametool-*.dist-info");
 });
 
 test("installer removes retired Cozy Farm assets from the app directory", () => {

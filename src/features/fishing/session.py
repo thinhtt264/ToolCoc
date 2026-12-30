@@ -10,6 +10,7 @@ from gametool.desktop.adapters import AdbClient, AdbFrameSource, AdbInput
 from gametool.desktop.session import (
     DesktopControl,
     DisplayConfigurationError,
+    checked_framebuffer,
     data_root,
     discover_ldplayer,
     find_ldplayer_windows,
@@ -52,6 +53,7 @@ def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any
         fast_capture = sys.platform == "win32"
         source: AdbFrameSource | WgcSource
         controller: InputController
+        framebuffer_size = checked_framebuffer(adb, density) if fast_capture else None
         if fast_capture:
             window = select_ldplayer_window(find_ldplayer_windows())
             viewport = locate_viewport(root_hwnd=window.hwnd)
@@ -95,7 +97,7 @@ def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any
                     emit,
                     output,
                     density,
-                    verify_resolution=not fast_capture,
+                    framebuffer_size=framebuffer_size,
                     manage_source=False,
                 )
             except Exception:
@@ -114,6 +116,7 @@ def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any
                     make_runner,
                     control,
                     verify_resolution=not fast_capture,
+                    density=density,
                     output=output,
                     emit=emit,
                     manage_source=False,
@@ -135,7 +138,7 @@ def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any
         finally:
             source.stop()
     except DisplayConfigurationError as error:
-        publish({"event": "preflight_error", "reason": str(error)})
+        publish(error.event())
     except Exception as error:  # noqa: BLE001 - surface worker failures in the GUI
         publish_worker_event(
             publish,

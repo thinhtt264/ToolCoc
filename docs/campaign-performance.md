@@ -2,7 +2,8 @@
 
 ## Monitor trên Windows
 
-Trong tab **Chiến dịch**, bấm **Start** để chạy. LDPlayer vẫn cần 1080 × 1920 và 480 DPI.
+Trong tab **Chiến dịch**, bấm **Start** để chạy. Dùng một trong [bốn cấu hình LDPlayer](../README.md#cấu-hình-màn-hình-ldplayer).
+Khi so sánh hiệu năng giữa các cấu hình, ghi lại cả độ phân giải, DPI và kích thước cửa sổ WGC cho từng phiên.
 
 - Tool tự ưu tiên WGC trên cửa sổ LDPlayer của Windows. Nếu cửa sổ thay đổi, ảnh cũ, trống hoặc quá hạn chờ, tool thử ADB. Thời gian chờ WGC điều chỉnh theo độ trễ ADB và số lần mất ảnh liên tiếp. Mỗi lượt vẫn thử lại WGC. Kết nối ADB vẫn dùng để kiểm tra thiết bị, phiên bản và tín hiệu chuyển cảnh.
 - Mặc định tool bám theo family và ô của đội đề xuất. Tùy chọn **Giữ đội thắng đến khi thua hoặc gặp trùm** chỉ áp dụng cho hai ải liên tiếp cùng chương, có đội đã đặt trong phiên, đủ 15 quân và không chỉnh thủ công. Tool nhận biết trùm qua bước bấm nút Trùm trên bản đồ. Đề xuất của ải mới vẫn được tải và hiển thị.

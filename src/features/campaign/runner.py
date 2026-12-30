@@ -15,8 +15,8 @@ from gametool.desktop.adapters import AdbClient, AdbFrameSource, AdbInput
 from gametool.desktop.session import (
     DesktopControl,
     DisplayConfigurationError,
-    check_density,
     check_resolution,
+    checked_framebuffer,
     data_root,
     discover_ldplayer,
     find_ldplayer_windows,
@@ -88,6 +88,7 @@ def run_campaign(
         fallback_source: AdbFrameSource | None = None
         fallback_input: AdbInput | None = None
         if fast_capture:
+            checked_framebuffer(adb, density)
             window = select_ldplayer_window(find_ldplayer_windows())
             viewport = locate_viewport(root_hwnd=window.hwnd)
             window_input = PostMessageInput(viewport, delay_s=0.01)
@@ -153,8 +154,7 @@ def run_campaign(
                 capture_deadline = time.monotonic() + 10
                 last_frame = frame
                 if not fast_capture:
-                    check_resolution(source.raw_width, source.raw_height)
-                check_density(density)
+                    check_resolution(source.raw_width, source.raw_height, density)
                 now = time.monotonic()
                 unlock = getattr(runtime, "unlock", None)
                 reward_received = (
@@ -789,7 +789,7 @@ def run_campaign(
             source.stop()
     except DisplayConfigurationError as error:
         metrics.outcome = "preflight_error"
-        publish({"event": "preflight_error", "reason": str(error)})
+        publish(error.event())
     except Exception as error:  # noqa: BLE001 - surface worker failures in the GUI
         if isinstance(error, DirectDeploymentError):
             last_frame = error.frame

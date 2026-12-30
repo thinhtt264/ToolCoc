@@ -152,7 +152,7 @@ def test_ldconsole_parser_keeps_running_instances():
 
 def test_resolution_guard_checks_actual_framebuffer():
     check_resolution(1080, 1920)
-    with pytest.raises(ValueError, match="1080x1920"):
+    with pytest.raises(ValueError, match="1080×2400"):
         check_resolution(1080, 2400)
 
 
@@ -712,7 +712,7 @@ def test_wrong_resolution_stops_before_runner_is_created(tmp_path: Path):
     source = Source()
     created = []
 
-    with pytest.raises(ValueError, match="1080x1920"):
+    with pytest.raises(ValueError, match="1080×2400"):
         run_session(
             source,
             lambda: created.append(True),
@@ -865,10 +865,14 @@ def test_stop_during_process_reports_stopped_instead_of_error(tmp_path: Path):
     assert events[-1]["event"] == "stopped"
 
 
-def test_finished_session_emits_log_and_stops_source(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("width", "height", "density"),
+    [(1080, 1920, 480), (900, 1600, 400), (720, 1280, 320), (540, 960, 240)],
+)
+def test_finished_session_emits_log_and_stops_source(tmp_path: Path, width, height, density):
     class Source:
-        raw_width = 1080
-        raw_height = 1920
+        raw_width = width
+        raw_height = height
         stopped = False
 
         def start(self):
@@ -897,7 +901,7 @@ def test_finished_session_emits_log_and_stops_source(tmp_path: Path):
     emitted = []
 
     result = run_session(
-        source, lambda: runner, DesktopControl(2500), emitted.append, tmp_path, 480
+        source, lambda: runner, DesktopControl(2500), emitted.append, tmp_path, density
     )
 
     assert result == "finished"
@@ -905,7 +909,8 @@ def test_finished_session_emits_log_and_stops_source(tmp_path: Path):
     assert source.stopped is True
     assert [event["event"] for event in emitted] == ["ready", "click", "session_end"]
     assert emitted[-1]["reason"] == "accept"
-    assert emitted[0]["density"] == 480
+    assert emitted[0]["density"] == density
+    assert emitted[0]["resolution"] == f"{width}x{height}"
     assert '"screen": "accept"' in (tmp_path / "events.jsonl").read_text(encoding="utf-8")
 
 

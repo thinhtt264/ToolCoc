@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, collect_data_files, copy_metadata
+from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 root = Path(SPECPATH).resolve().parent
 adb = Path(os.environ["ADB_PATH"])
@@ -41,10 +41,11 @@ a = Analysis(
         *capture_data,
         *collect_data_files("certifi"),
         *usage_data,
-        *copy_metadata("gametool"),
     ],
     hiddenimports=[*cv2_hidden, *capture_hidden],
 )
+if not any(name == "gametool._version" for name, _, _ in a.pure):
+    raise RuntimeError("Missing embedded GameTool version. Build with uv run --no-editable.")
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

@@ -43,6 +43,20 @@ def test_campaign_avd_entrypoint_continues_until_three_losses(tmp_path, monkeypa
     assert events == ["campaign_deploy"] + ["campaign_battle", "campaign_retry"] * 3
 
 
+def test_campaign_avd_shows_display_alert_on_preflight_failure(tmp_path, monkeypatch):
+    from gametool import campaign_cli
+
+    def worker(control, publish, *, device, output):
+        publish({"event": "preflight_error", "reason": "Màn hình ngang", "alert": "720×1280 · 320 DPI"})
+        publish({"event": "worker_done"})
+
+    alerts = []
+    monkeypatch.setattr(campaign_cli, "run_campaign", worker)
+    monkeypatch.setattr(campaign_cli, "_show_alert", alerts.append)
+    assert campaign_cli.main(["--adb", "adb", "--output", str(tmp_path)]) == 1
+    assert alerts == ["720×1280 · 320 DPI"]
+
+
 def test_campaign_avd_entrypoint_reports_worker_error(tmp_path, monkeypatch, capsys):
     from gametool import campaign_cli
 

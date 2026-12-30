@@ -83,6 +83,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else:
                     loss_limit_stage = cast(str | None, event["stage"])
                 break
+            if event["event"] == "preflight_error" and event.get("alert"):
+                alert = str(event["alert"])
+                break
             if event["event"] == "campaign_missing_tatari":
                 alert = str(event["reason"])
                 break

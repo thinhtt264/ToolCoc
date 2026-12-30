@@ -799,6 +799,29 @@ def test_cli_window_capture_waits_for_first_frame(tmp_path: Path, monkeypatch):
     assert sources[0].fallback is None
 
 
+@pytest.mark.parametrize("backend", ["wgc", "dxcam"])
+def test_window_run_checks_android_display_before_capture(tmp_path, monkeypatch, capsys, backend):
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(
+        "gametool.cli.locate_viewport", lambda title: Viewport(2, "", 0, 0, 540, 960)
+    )
+    monkeypatch.setattr(
+        "gametool.cli.AdbClient",
+        lambda path, serial: SimpleNamespace(
+            framebuffer_size=lambda: (720, 1280), display_density=lambda: 240
+        ),
+    )
+    monkeypatch.setattr(
+        "gametool.cli.DxcamSource", lambda *a, **kw: pytest.fail("started before display check")
+    )
+    result = main([
+        "run", "--config", str(root / "config/fishing.yaml"), "--assets", str(root / "assets"),
+        "--backend", backend, "--adb", "adb", "--serial", "one", "--output", str(tmp_path),
+    ])
+    assert result == 1
+    assert "320 DPI" in capsys.readouterr().err
+
+
 def test_cli_fishing_run_keeps_capture_diagnostics_out_of_module_output(
     tmp_path: Path, monkeypatch
 ):
@@ -820,7 +843,12 @@ def test_cli_fishing_run_keeps_capture_diagnostics_out_of_module_output(
         def stop(self):
             pass
 
-    monkeypatch.setattr("gametool.cli.AdbClient", lambda path, serial: SimpleNamespace())
+    monkeypatch.setattr(
+        "gametool.cli.AdbClient",
+        lambda path, serial: SimpleNamespace(
+            framebuffer_size=lambda: (720, 1280), display_density=lambda: 320
+        ),
+    )
     monkeypatch.setattr(
         "gametool.cli.locate_viewport", lambda title: Viewport(2, "", 0, 0, 540, 960)
     )

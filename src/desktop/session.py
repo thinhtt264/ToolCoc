@@ -17,6 +17,7 @@ from typing import Any, Literal, Protocol, cast
 
 import cv2
 from gametool.core import Frame, InputController, Point, TextInputController, ZoomInputController
+from gametool.desktop.adapters import AdbClient
 from gametool.desktop.capture_diagnostics import CaptureMonitor, CaptureTrace
 from gametool.features.artifact_adventure.engine import Runner
 from gametool.features.fishing.runner import FishingRunner
@@ -33,6 +34,7 @@ class LdWindow:
 @dataclass
 class _LdPlayerRun:
     window: LdWindow | None
+    framebuffer: tuple[int, int] | None = None
 
 
 _ldplayer_run: ContextVar[_LdPlayerRun | None] = ContextVar("_ldplayer_run", default=None)
@@ -331,21 +333,39 @@ def discover_ldplayer() -> tuple[Path, str, str]:
 
 
 class DisplayConfigurationError(ValueError):
-    pass
+    def event(self) -> dict[str, str]:
+        return {
+            "event": "preflight_error",
+            "reason": str(self).split("\n", 1)[0],
+            "alert": str(self),
+        }
 
 
-def check_resolution(width: int, height: int) -> None:
-    if (width, height) != (1080, 1920):
-        raise DisplayConfigurationError(
-            f"LDPlayer must be 1080x1920; actual framebuffer is {width}x{height}"
-        )
+def check_resolution(width: int, height: int, density: int | None = None) -> None:
+    profiles = {(1080, 1920): 480, (900, 1600): 400, (720, 1280): 320, (540, 960): 240}
+    expected = profiles.get((width, height))
+    if expected is not None and (density is None or density == expected):
+        return
+    actual = f"{width}×{height}"
+    if density is not None:
+        actual += f" · {density} DPI"
+    supported = "\n".join(f"• {w}×{h} · {dpi} DPI" for (w, h), dpi in profiles.items())
+    raise DisplayConfigurationError(
+        f"GameTool không hỗ trợ cấu hình {actual}.\n\n"
+        f"Chỉ hỗ trợ màn hình dọc với các cấu hình sau\n{supported}\n\n"
+        "Chọn đúng độ phân giải và DPI trong cài đặt LDPlayer, "
+        "khởi động lại giả lập rồi bấm Start."
+    )
 
 
-def check_density(density: int) -> None:
-    if density != 480:
-        raise DisplayConfigurationError(
-            f"LDPlayer must be 480 DPI; actual Android density is {density} DPI"
-        )
+def checked_framebuffer(adb: AdbClient, density: int) -> tuple[int, int]:
+    """Reuse the Android size from preflight when Windows captures a scaled window."""
+    run = _ldplayer_run.get()
+    size = run.framebuffer if run and run.framebuffer else adb.framebuffer_size()
+    check_resolution(*size, density)
+    if run is not None:
+        run.framebuffer = size
+    return size
 
 
 @dataclass(frozen=True)
@@ -509,7 +529,7 @@ def run_session(
     emit: Callable[[dict[str, Any]], None],
     output: Path,
     density: int,
-    verify_resolution: bool = True,
+    framebuffer_size: tuple[int, int] | None = None,
     manage_source: bool = True,
 ) -> str:
     trace = CaptureTrace(output)
@@ -535,15 +555,14 @@ def run_session(
             emit({"event": "stopped"})
             return "stopped"
         assert frame is not None
-        if verify_resolution:
-            check_resolution(source.raw_width, source.raw_height)
-        check_density(density)
+        width, height = framebuffer_size or (source.raw_width, source.raw_height)
+        check_resolution(width, height, density)
         runner = make_runner()
         control.attach(runner)
         emit(
             {
                 "event": "ready",
-                "resolution": f"{source.raw_width}x{source.raw_height}",
+                "resolution": f"{width}x{height}",
                 "density": density,
                 "timeout_ms": control.timeout_ms,
             }
@@ -589,8 +608,8 @@ def run_session(
             if control.stop_event.is_set():
                 break
             assert frame is not None
-            if verify_resolution:
-                check_resolution(source.raw_width, source.raw_height)
+            if framebuffer_size is None:
+                check_resolution(source.raw_width, source.raw_height, density)
         emit({"event": "stopped"})
         return "stopped"
     except Exception as error:
@@ -622,6 +641,7 @@ def wait_for_start(
     output: Path | None = None,
     emit: Callable[[dict[str, Any]], None] | None = None,
     manage_source: bool = True,
+    density: int | None = None,
 ) -> bool:
     trace = CaptureTrace(output) if output is not None else None
     if manage_source:
@@ -643,7 +663,7 @@ def wait_for_start(
                 control.stop_event.wait(0.01)
                 continue
             if verify_resolution:
-                check_resolution(source.raw_width, source.raw_height)
+                check_resolution(source.raw_width, source.raw_height, density)
             if detector.detect(frame) is not None:
                 return True
             if isinstance(runner, FishingRunner) and (

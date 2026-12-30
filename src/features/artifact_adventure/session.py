@@ -70,12 +70,12 @@ def run_session_worker(
                 output,
                 density,
             ),
-            lambda: wait_for_start(source, make_runner, control),
+            lambda: wait_for_start(source, make_runner, control, density=density),
             control,
             emit,
         )
     except DisplayConfigurationError as error:
-        publish({"event": "preflight_error", "reason": str(error)})
+        publish(error.event())
     except Exception as error:  # noqa: BLE001 - surface worker failures in the GUI
         publish_worker_event(
             publish,

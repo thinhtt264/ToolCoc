@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+from tkinter import messagebox
 from typing import TYPE_CHECKING, Any
 
 from gametool.ui import updates
@@ -40,10 +41,11 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
             self.append_log("LDPlayer", f"{event['title']} · ADB {event['serial']}")
         case "ready":
             resolution = event["resolution"].replace("x", " × ")
-            self._active_status().set(f"Đang chạy · {resolution} · 480 DPI")
+            display = f"{resolution} · {event['density']} DPI"
+            self._active_status().set(f"Đang chạy · {display}")
             self.append_log(
                 "Đã kết nối",
-                f"{resolution} · 480 DPI · timeout {event['timeout_ms']} ms",
+                f"{display} · timeout {event['timeout_ms']} ms",
             )
         case "click":
             self.append_log("Click", f"{event['screen']} · score {event['score']:.3f}")
@@ -96,6 +98,10 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
         case "preflight_error":
             self._active_status().set("Không thể bắt đầu: " + event["reason"])
             self.append_log("Kiểm tra LDPlayer", event["reason"])
+            if event.get("alert"):
+                messagebox.showerror(
+                    "Cấu hình LDPlayer không được hỗ trợ", event["alert"], parent=self.root
+                )
         case "worker_done":
             self.worker = None
             self._refresh_start_buttons()

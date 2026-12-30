@@ -24,6 +24,19 @@ Có hai workflow độc lập:
 
 Lần đầu phải cài bản có public key thủ công bằng `GameToolSetup.exe`: bản cũ chưa có updater sẽ không thể tự cập nhật lên bản này. Sau đó thử cập nhật từ bản có public key sang bản kế tiếp.
 
+## Khôi phục khi GameTool báo thiếu metadata sau cập nhật
+
+Nếu Windows báo `No package metadata was found for gametool`, đóng GameTool
+và chạy lại `GameToolSetup.exe` từ bản phát hành chính thức mới nhất vào đúng
+thư mục cài đặt cũ. Không cần gỡ app hoặc xóa `%APPDATA%\GameTool`.
+`GameToolUpdate.exe` chỉ dùng cho quy trình cập nhật tự động.
+
+Khi tạo wheel, `setup.py` lấy phiên bản từ `package.json` và ghi vào
+`gametool._version`. PyInstaller nhúng module này vào `GameTool.exe`.
+Giữ `--no-editable` khi đóng gói để phiên bản luôn đi cùng file thực thi.
+Trình cài đặt giữ lại metadata của bản cũ để bản đó vẫn đọc được phiên bản
+nếu cập nhật bị gián đoạn trước khi thay file thực thi.
+
 ## Nâng cấp từ bản còn Cozy Farm
 
 Bản cập nhật ứng dụng dùng cùng AppId và thư mục cài GameTool. Installer

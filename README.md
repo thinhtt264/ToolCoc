@@ -43,7 +43,34 @@ frame. Vùng màu của `choice` được tính tương đối từ crop `btn_fi
 `bun run build` tạo wheel/sdist Python trong `dist/`; lệnh này chạy được trên macOS.
 `bun run gui` mở giao diện desktop để thử bố cục trên máy phát triển; chức năng tự tìm
 LDPlayer chỉ chạy trên Windows.
-Ứng dụng desktop dùng chung chuẩn LDPlayer **1080×1920, 480 DPI** cho mọi tab.
+
+### Cấu hình màn hình LDPlayer
+
+Chọn một trong bốn cặp sau trong phần cài đặt của LDPlayer, rồi khởi động lại giả lập.
+
+| Độ phân giải dọc | DPI |
+| --- | --- |
+| 1080×1920 | 480 |
+| 900×1600 | 400 |
+| 720×1280 | 320 |
+| 540×960 | 240 |
+
+Khi bấm **Start** ở Phiêu Lưu Cổ Vật, Câu Cá, Chiến dịch hoặc Săn vàng, GameTool
+tự đọc độ phân giải và DPI Android qua ADB. Tool chỉ chấp nhận màn hình **dọc** với
+đúng một trong bốn cặp trên. Nếu màn hình ngang, độ phân giải khác hoặc DPI sai,
+tool dừng trước khi bấm và hiện hộp thoại ghi cấu hình hiện tại cùng bốn cặp được hỗ trợ.
+GameTool không tự đổi cài đặt LDPlayer. Kích thước cửa sổ Windows không ảnh hưởng
+đến việc kiểm tra cấu hình Android.
+
+Máy yếu có thể thử **720×1280, 320 DPI**. Với ảnh rộng dưới 675 px, Chiến dịch
+không giữ thêm ảnh chi tiết của dải thẻ Tatari. Hãy kiểm tra nhận diện và thao tác
+kéo thả trên game thật sau khi đổi cấu hình.
+
+Lệnh `run` dùng cùng bốn cặp. Khi chạy qua WGC hoặc DXCam, tool cần ADB để
+kiểm tra màn hình Android. Có thể chỉ định `--adb` và `--serial` cho đúng giả lập.
+
+### Ghi chú nhận diện Phiêu Lưu Cổ Vật
+
 Ảnh `assets/photo_2026-11-14_16-05-09.jpg` đã được dùng để kiểm tra nhánh đỏ 25% + 10%.
 Nhánh xanh hiện dùng màu tham chiếu trong plan; chưa có ảnh thật gần mốc 40% để xác nhận
 thời điểm game đổi màu.
@@ -51,7 +78,7 @@ thời điểm game đổi màu.
 ## Chiến dịch — kéo đội hình trực tiếp
 
 Mở màn triển khai đội hình Chiến dịch trên LDPlayer như ảnh mẫu, chọn tab **Chiến dịch**
-và bấm **Start**. Tool kiểm tra độ phân giải 1080×1920, 480 DPI, rồi đối
+và bấm **Start**. Tool kiểm tra [cấu hình màn hình LDPlayer](#cấu-hình-màn-hình-ldplayer), rồi đối
 chiếu thanh **Đã triển khai** cùng hai nút **Triển Khai Nhanh** và **Tự Động Chiến Đấu**.
 Kết quả hiển thị trong tab và log riêng tại `%APPDATA%\GameTool\campaign\output`.
 Tool đọc mã màn bằng ảnh mẫu và nhận diện chữ số, rồi tra đội hình trong
@@ -282,10 +309,9 @@ bun run package:win
 Lệnh tạo thư mục `dist/GameTool/` bằng PyInstaller `onedir`. Chạy `bun run package:setup`
 để tạo `dist/GameToolSetup.exe`; gửi installer này cho người dùng. Họ chỉ cần mở một
 instance LDPlayer và bấm **Start**. App tự tìm cửa sổ LDPlayer, xác định ADB serial của
-instance đó và kiểm tra framebuffer đúng **1080×1920**, mật độ hiển thị **480 DPI** trước cú click đầu tiên. Nếu không
-tìm được instance, có nhiều instance cùng chạy, ADB chưa bật, hoặc độ phân giải sai, app
-ghi lỗi trong bảng log và không click. Nếu LDPlayer đặt ở độ phân giải khác, chỉnh độ
-phân giải và DPI của instance rồi khởi động lại giả lập trước khi bấm Start.
+instance đó và kiểm tra [cặp độ phân giải và DPI](#cấu-hình-màn-hình-ldplayer) trước cú click đầu tiên. Nếu không
+tìm được instance, có nhiều instance mà chưa chọn cửa sổ, ADB chưa bật hoặc cấu hình sai, app
+ghi lỗi trong bảng log và không click. Có thể chọn cửa sổ trong menu **LDPlayer**.
 
 **Stop** dừng sau thao tác ADB đang thực hiện hoặc trong lúc chờ giữa hai lượt. Ô
 **Timeout click (ms)** là thời gian chờ màn hình đổi sau mỗi click trước khi retry.

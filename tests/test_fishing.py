@@ -21,19 +21,23 @@ from gametool.ui.app import GameToolWindow
 from gametool.vision.templates import FrameNormalizer
 
 
+@pytest.mark.parametrize(
+    ("size", "density"),
+    [((1080, 1920), 480), ((900, 1600), 400), ((720, 1280), 320), ((540, 960), 240)],
+)
 @pytest.mark.parametrize("changed_rod", [False, True])
 def test_fishing_start_clicks_both_buttons_when_rod_changes(
-    tmp_path: Path, monkeypatch, changed_rod: bool
+    tmp_path: Path, monkeypatch, changed_rod: bool, size, density
 ):
     image = cv2.imread(str(Path(__file__).parent / "fixtures/fishing_home.jpg"))
     assert image is not None
     if changed_rod:
         cv2.circle(image, (288, 1087), 45, (20, 120, 225), -1)
-    ldplayer_frame = cv2.resize(image[180:1204], (1080, 1920))
+    ldplayer_frame = cv2.resize(image[180:1204], size)
     home_screenshot = cv2.imencode(".png", ldplayer_frame)[1].tobytes()
     bite = cv2.imread(str(Path(__file__).parent / "fixtures/fishing_bite.jpg"))
     assert bite is not None
-    bite_screenshot = cv2.imencode(".png", cv2.resize(bite[180:1204], (1080, 1920)))[1].tobytes()
+    bite_screenshot = cv2.imencode(".png", cv2.resize(bite[180:1204], size))[1].tobytes()
     adbs = []
 
     class FakeAdb:
@@ -43,7 +47,7 @@ def test_fishing_start_clicks_both_buttons_when_rod_changes(
             adbs.append(self)
 
         def display_density(self):
-            return 480
+            return density
 
         def device_state(self):
             return "device"
@@ -76,8 +80,8 @@ def test_fishing_start_clicks_both_buttons_when_rod_changes(
 
     assert len(adbs[0].taps) == 2, list(window.messages.queue)
     for x, y in adbs[0].taps:
-        assert 450 <= x <= 630
-        assert 1550 <= y <= 1850
+        assert 450 <= x * 1080 / size[0] <= 630
+        assert 1550 <= y * 1920 / size[1] <= 1850
     assert any(event.get("event") == "stopped" for event in window.messages.queue)
     assert (tmp_path / "fishing/output/events.jsonl").exists()
 
@@ -90,7 +94,10 @@ def test_fishing_worker_uses_adb_when_windows_capture_loses_viewport(
             pass
 
         def display_density(self):
-            return 480
+            return 320
+
+        def framebuffer_size(self):
+            return 720, 1280
 
     class FakeSource:
         def __init__(self, viewport, locator, fallback=None):
@@ -118,7 +125,7 @@ def test_fishing_worker_uses_adb_when_windows_capture_loses_viewport(
         runner = make_runner()
         observed["source"] = source
         observed["input"] = runner.input.inner.inner
-        observed["verify_resolution"] = kwargs.get("verify_resolution")
+        observed["framebuffer_size"] = kwargs.get("framebuffer_size")
         observed["manage_source"] = kwargs.get("manage_source")
         observed["runs"] = observed.get("runs", 0) + 1
         observed.setdefault("gates", []).append(runner.input.gate)
@@ -178,7 +185,7 @@ def test_fishing_worker_uses_adb_when_windows_capture_loses_viewport(
     assert observed["input"].adb_input.source is observed["source"].fallback
     assert observed["source"].viewport == viewport
     assert observed["input"].window_input.delay_s <= 0.02
-    assert observed["verify_resolution"] is False
+    assert observed["framebuffer_size"] == (720, 1280)
     assert observed["manage_source"] is False
     assert observed["wait_manage_source"] is False
     assert observed["runs"] == 3

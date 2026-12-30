@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 
 from gametool.desktop.adapters import AdbClient
 from gametool.desktop.session import (
-    check_density,
-    check_resolution,
+    DisplayConfigurationError,
+    checked_framebuffer,
     data_root,
     discover_ldplayer,
     pin_ldplayer,
@@ -100,10 +100,13 @@ def start_checked_worker(
         try:
             adb_path, serial, _title = discover_ldplayer()
             adb = AdbClient(str(adb_path), serial)
-            check_resolution(*adb.framebuffer_size())
-            check_density(adb.display_density())
+            checked_framebuffer(adb, adb.display_density())
         except Exception as error:  # noqa: BLE001 - show failed preflight in the GUI
-            self.messages.put({"event": "preflight_error", "reason": str(error)})
+            self.messages.put(
+                error.event()
+                if isinstance(error, DisplayConfigurationError)
+                else {"event": "preflight_error", "reason": str(error)}
+            )
             finish_preflight("preflight_error")
             return
         if stop_event.is_set():

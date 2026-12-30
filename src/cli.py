@@ -16,8 +16,8 @@ from gametool.core import Frame, InputController, Point
 from gametool.desktop.adapters import AdbClient, AdbFrameSource, AdbInput
 from gametool.desktop.capture_diagnostics import CaptureMonitor, CaptureTrace, explain_runner_frame
 from gametool.desktop.session import (
-    check_density,
     check_resolution,
+    checked_framebuffer,
     data_root,
     discover_ldplayer,
     write_log_event,
@@ -345,18 +345,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.input == "postmessage"
                 else SendInputInput(viewport)
             )
+            window_only = args.command == "capture" and (
+                args.backend == "dxcam" or flow.module == "fishing"
+            )
+            if not window_only:
+                if args.adb is None or args.serial is None:
+                    adb_path, serial, _ = discover_ldplayer()
+                    adb = AdbClient(args.adb or str(adb_path), args.serial or serial)
+                else:
+                    adb = AdbClient(args.adb, args.serial)
+                if args.command == "run":
+                    checked_framebuffer(adb, adb.display_density())
             if args.backend == "wgc":
                 if args.input == "postmessage":
                     locator = PinnedViewport(viewport)
-                if args.command == "capture" and flow.module == "fishing":
+                if window_only:
                     source = WgcSource(viewport, locator=locator)
                     controller = window_controller
                 else:
-                    if args.adb is None or args.serial is None:
-                        adb_path, serial, _ = discover_ldplayer()
-                        adb = AdbClient(args.adb or str(adb_path), args.serial or serial)
-                    else:
-                        adb = AdbClient(args.adb, args.serial)
                     fallback = AdbFrameSource(adb)
                     source = WgcSource(viewport, locator=locator, fallback=fallback)
                     controller = WindowOrAdbInput(
@@ -412,8 +418,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     runner = compile_flow(flow, args.assets, GatedInput(controller, gate), clock)
                     diagnostic_runner = runner
                 if isinstance(source, AdbFrameSource) and not checked_display:
-                    check_resolution(source.raw_width, source.raw_height)
-                    check_density(adb.display_density())
+                    check_resolution(source.raw_width, source.raw_height, adb.display_density())
                     checked_display = True
                 started = time.perf_counter()
                 runner.process(last_frame)
