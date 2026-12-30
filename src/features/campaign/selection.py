@@ -16,7 +16,8 @@ class CampaignFormationSelection:
         self.keep_winning = False
         self._stage: str | None = None
         self._recommended: FormationLookup | None = None
-        self._board: CampaignMatrix | None = None
+        self._variant = 0
+        self._boards: dict[int, CampaignMatrix] = {}
 
     @property
     def manual_enabled(self) -> bool:
@@ -45,11 +46,16 @@ class CampaignFormationSelection:
         with self._lock:
             return self._stage
 
-    def load(self, stage: str, lookup: FormationLookup) -> None:
+    def variant_for(self, stage: str) -> int:
         with self._lock:
-            if stage != self._stage:
-                self._board = None
+            return self._variant if self._stage == stage else 0
+
+    def load(self, stage: str, lookup: FormationLookup, variant: int = 0) -> None:
+        with self._lock:
+            if stage != self._stage or lookup.formation is None:
+                self._boards.clear()
             self._stage = stage
+            self._variant = variant if lookup.formation is not None else 0
             self._recommended = lookup
 
     def active_lookup(self) -> FormationLookup:
@@ -57,9 +63,10 @@ class CampaignFormationSelection:
             if self._recommended is None:
                 raise RuntimeError("Campaign formation has not been loaded")
             lookup = self._recommended
-            if not self._manual_enabled or self._board is None or lookup.formation is None:
+            board = self._boards.get(self._variant)
+            if not self._manual_enabled or board is None or lookup.formation is None:
                 return lookup
-            return replace(lookup, formation=replace(lookup.formation, board=self._board))
+            return replace(lookup, formation=replace(lookup.formation, board=board))
 
     def set_cell(self, row: int, column: int, tatari: TatariReference | None) -> None:
         with self._lock:
@@ -69,7 +76,8 @@ class CampaignFormationSelection:
                 raise RuntimeError("Campaign formation has not been loaded")
             if not 1 <= row <= 5 or not 1 <= column <= 5:
                 raise ValueError("Campaign cell is outside the 5 × 5 board")
-            board = [list(cells) for cells in self._board or self._recommended.formation.board]
+            current_board = self._boards.get(self._variant, self._recommended.formation.board)
+            board = [list(cells) for cells in current_board]
             if tatari is not None:
                 for current in board:
                     for index, existing in enumerate(current):
@@ -81,4 +89,4 @@ class CampaignFormationSelection:
             board[row - 1][column - 1] = tatari
             if sum(unit is not None for cells in board for unit in cells) > 15:
                 raise ValueError("Campaign formation cannot contain more than 15 Tatari")
-            self._board = tuple(tuple(cells) for cells in board)
+            self._boards[self._variant] = tuple(tuple(cells) for cells in board)

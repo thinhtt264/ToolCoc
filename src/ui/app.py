@@ -98,6 +98,7 @@ class GameToolWindow:
     campaign_stop_button: ttk.Button
     treasure_button: ttk.Button
     campaign_customize_button: ttk.Button
+    campaign_variant_buttons: list[ttk.Button]
     campaign_keep_winning: tk.BooleanVar
     campaign_status_var: tk.StringVar
     campaign_stage_var: tk.StringVar
@@ -132,6 +133,7 @@ class GameToolWindow:
         self._campaign_resume = threading.Event()
         self._campaign_waiting_for_edit = False
         self._campaign_wait_notice_logged = False
+        self._campaign_portrait_size = 36
         self._campaign_images: dict[Path, tk.PhotoImage] = {}
         self._campaign_catalog: TatariCatalog | None = None
         fishing_settings = FishingSettings.load(data_root() / "fishing/settings.json")
@@ -532,7 +534,7 @@ class GameToolWindow:
             self._campaign_waiting_for_edit = False
             self._campaign_resume.set()
             self.campaign_start_button.configure(text="Start", state="disabled")
-            self.campaign_customize_button.configure(state="disabled")
+            campaign.set_editable(self, False)
             self.campaign_status_var.set("Đang áp dụng đội hình đã chọn...")
             return
         if self.worker is not None:
@@ -544,7 +546,7 @@ class GameToolWindow:
         self._campaign_waiting_for_edit = False
         self._campaign_wait_notice_logged = False
         self._set_start_buttons("disabled")
-        self.campaign_customize_button.configure(state="disabled")
+        campaign.set_editable(self, False)
         self.campaign_stop_button.configure(state="normal")
         self.campaign_status_var.set("Đang tìm LDPlayer...")
         self.append_log("Kiểm tra", "Đang nhận diện màn xếp đội hình Chiến dịch")

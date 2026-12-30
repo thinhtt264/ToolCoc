@@ -26,7 +26,6 @@ class CampaignLossTracker:
     def __init__(self, serial: str):
         self.serial = serial
         self.stage: str | None = None
-        self.variant = 0
         self.last: Signature | None = None
         self._in_battle = False
         self._losses: dict[Signature | None, int] = {}
@@ -34,7 +33,6 @@ class CampaignLossTracker:
     def enter(self, stage: str) -> None:
         if stage != self.stage:
             self.stage = stage
-            self.variant = 0
             self._losses.clear()
             self.last = None
             self._in_battle = False

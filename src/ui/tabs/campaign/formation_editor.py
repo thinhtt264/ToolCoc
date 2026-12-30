@@ -3,14 +3,15 @@ from __future__ import annotations
 import tkinter as tk
 import webbrowser
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from gametool.desktop.session import (
-    resource_root,
-)
+import cv2
+import numpy as np
+from gametool.desktop.session import resource_root
 from gametool.tatari_assets import TatariCatalog, TatariReference
 
 if TYPE_CHECKING:
@@ -22,6 +23,24 @@ def _open_campaign_source(self: GameToolWindow) -> None:
     parsed = urlsplit(url)
     if parsed.scheme == "https" and parsed.netloc:
         webbrowser.open_new_tab(url)
+
+
+@lru_cache(maxsize=25)
+def _load_portrait(path: Path) -> np.ndarray:
+    image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_UNCHANGED)
+    if image is None:
+        raise ValueError(f"Invalid Tatari portrait: {path}")
+    return image
+
+
+def _board_portrait(root: tk.Tk, path: Path, size: int) -> tk.PhotoImage:
+    original = _load_portrait(path)
+    height, width = original.shape[:2]
+    scale = size / max(width, height)
+    dimensions = (max(1, round(width * scale)), max(1, round(height * scale)))
+    thumbnail = cv2.resize(original, dimensions, interpolation=cv2.INTER_AREA)
+    _, png = cv2.imencode(".png", thumbnail)
+    return tk.PhotoImage(master=root, data=png.tobytes(), format="png")
 
 
 def _render_campaign_board(self: GameToolWindow) -> None:
@@ -39,9 +58,9 @@ def _render_campaign_board(self: GameToolWindow) -> None:
             image: tk.PhotoImage | str = ""
             if unit is not None:
                 if unit.image_path not in self._campaign_images:
-                    self._campaign_images[unit.image_path] = tk.PhotoImage(
-                        file=str(unit.image_path)
-                    ).subsample(7)
+                    self._campaign_images[unit.image_path] = _board_portrait(
+                        self.root, unit.image_path, self._campaign_portrait_size
+                    )
                 image = self._campaign_images[unit.image_path]
             self.campaign_cells[row][column].configure(
                 image=image,

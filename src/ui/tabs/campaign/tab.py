@@ -16,8 +16,8 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         campaign_tab,
         text="Mở màn triển khai Chiến dịch để thu hồi Tatari dư và thêm Tatari còn thiếu.",
         style="Muted.TLabel",
-    ).pack(anchor="w", pady=(0, 10))
-    campaign_options = ttk.LabelFrame(campaign_tab, text="Điều khiển", padding=10)
+    ).pack(anchor="w", pady=(0, 4))
+    campaign_options = ttk.LabelFrame(campaign_tab, text="Điều khiển", padding=(8, 4))
     campaign_options.pack(fill="x")
     self.campaign_start_button = ttk.Button(
         campaign_options, text="Start", command=self.start_campaign, style="Accent.TButton"
@@ -38,53 +38,120 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         variable=self.campaign_keep_winning,
     ).pack(side="left", padx=8)
     self.campaign_status_var = tk.StringVar(value="Sẵn sàng. Mở trang chủ Chiến dịch.")
-    ttk.Label(campaign_tab, textvariable=self.campaign_status_var, style="Status.TLabel").pack(
-        fill="x", pady=(12, 8)
+    ttk.Label(
+        campaign_tab, textvariable=self.campaign_status_var, style="Status.TLabel", padding=(10, 4)
+    ).pack(fill="x", pady=(6, 4))
+    stage_row = ttk.Frame(campaign_tab)
+    stage_row.pack(fill="x")
+    self.campaign_variant_buttons = []
+    for symbol, step in (("←", -1), ("→", 1)):
+        button = ttk.Button(
+            stage_row,
+            text=symbol,
+            width=3,
+            padding=(2, 0),
+            state="disabled",
+            command=partial(_change_variant, self, step),
+        )
+        button.pack(side="left", padx=(0, 4))
+        self.campaign_variant_buttons.append(button)
+    self.campaign_stage_var = tk.StringVar(value="Bấm Tùy chỉnh rồi Start để chọn đội trước trận.")
+    ttk.Label(stage_row, textvariable=self.campaign_stage_var).pack(side="left")
+    self.campaign_hover_var = tk.StringVar(value="Chọn ô để xem Tatari")
+    ttk.Label(stage_row, textvariable=self.campaign_hover_var, style="Muted.TLabel").pack(
+        side="right"
     )
-    self.campaign_stage_var = tk.StringVar(value="Đội hình đề xuất: chưa đọc mã màn")
-    ttk.Label(campaign_tab, textvariable=self.campaign_stage_var).pack(anchor="w")
     self.campaign_source_var = tk.StringVar(value="")
     self._campaign_source_url = ""
     self.campaign_source_label = ttk.Label(
-        campaign_tab,
+        stage_row,
         textvariable=self.campaign_source_var,
         foreground="#1463c5",
         cursor="hand2",
         font=("Segoe UI", 10, "underline"),
     )
-    self.campaign_source_label.pack(anchor="w", pady=(4, 0))
+    self.campaign_source_label.pack(side="left", padx=10)
     self.campaign_source_label.bind("<Button-1>", lambda _event: self._open_campaign_source())
     campaign_workspace = ttk.Frame(campaign_tab)
-    campaign_workspace.pack(fill="both", expand=True, pady=(8, 0))
-    board_column = ttk.Frame(campaign_workspace)
-    board_column.pack(side="left", anchor="n", padx=(0, 10))
-    campaign_board = ttk.LabelFrame(board_column, text="Vị trí đội hình 5 × 5", padding=4)
-    campaign_board.pack()
+    campaign_workspace.pack(fill="both", expand=True, pady=(4, 0))
+    campaign_board = ttk.LabelFrame(campaign_workspace, text="Vị trí đội hình 5 × 5", padding=2)
+    campaign_board.pack(side="left", fill="y", padx=(0, 10))
+    for column in range(5):
+        campaign_board.grid_columnconfigure(column, weight=1, minsize=54, uniform="columns")
     self.campaign_cells = []
     for row in range(5):
+        campaign_board.grid_rowconfigure(row, weight=1, uniform="rows")
         cells = []
         for column in range(5):
             cell = ttk.Button(
                 campaign_board,
                 text="·",
-                width=3,
-                compound="top",
+                width=1,
+                padding=0,
                 command=partial(self._choose_campaign_cell, row, column),
             )
-            cell.grid(row=row, column=column, sticky="ew", padx=1, pady=1)
+            cell.grid(row=row, column=column, sticky="nsew", padx=1, pady=1)
             cell.bind("<Enter>", partial(self._show_campaign_cell, row, column))
             cells.append(cell)
         self.campaign_cells.append(cells)
-    for column in range(5):
-        campaign_board.grid_columnconfigure(column, weight=1)
-    self.campaign_hover_var = tk.StringVar(value="Chọn ô để xem Tatari")
-    ttk.Label(board_column, textvariable=self.campaign_hover_var).pack(anchor="w", pady=(4, 0))
+
+    def resize_portraits(event: tk.Event) -> None:
+        # Leave room for the button border, focus ring and one pixel of grid rounding.
+        size = max(1, min(event.width, event.height) - 7)
+        if size != self._campaign_portrait_size:
+            self._campaign_portrait_size = size
+            self._campaign_images.clear()
+            self._render_campaign_board()
+
+    self.campaign_cells[0][0].bind("<Configure>", resize_portraits)
     campaign_log_frame = ttk.LabelFrame(campaign_workspace, text="Log", padding=8)
     campaign_log_frame.pack(side="left", fill="both", expand=True)
     self.campaign_log = self._make_log(campaign_log_frame, height=12)
     self.campaign_log.column("time", width=65)
     self.campaign_log.column("event", width=90)
     self.campaign_log.column("details", width=250)
+
+
+def set_editable(self: GameToolWindow, enabled: bool) -> None:
+    self.campaign_customize_button.configure(state="normal" if enabled else "disabled")
+    editor = self._campaign_editor
+    can_change = enabled and editor.stage is not None and editor.active_lookup().variants > 1
+    for button in self.campaign_variant_buttons:
+        button.configure(state="normal" if can_change else "disabled")
+
+
+def _show_variant(
+    self: GameToolWindow, code: str, number: int, total: int, level: str, source_url: str
+) -> str:
+    label = f"Màn {code} · Đội {number}/{total}"
+    if level:
+        label += f" · {level}"
+    self.campaign_stage_var.set(label)
+    self._campaign_source_url = source_url
+    self.campaign_source_var.set(f"Nguồn: {source_url}" if source_url else "")
+    self._render_campaign_board()
+    return label
+
+
+def _change_variant(self: GameToolWindow, step: int) -> None:
+    editor = self._campaign_editor
+    code = editor.stage
+    if code is None or (self.worker is not None and not self._campaign_waiting_for_edit):
+        return
+    total = editor.active_lookup().variants
+    if total < 2:
+        return
+    variant = (editor.variant_for(code) + step) % total
+    lookup = self.campaign_runtime_cache.get().formation(code, variant)
+    formation = lookup.formation
+    if formation is None:
+        self.campaign_status_var.set(f"Không tải được đội {variant + 1} cho màn {code}")
+        return
+    editor.load(code, lookup, variant)
+    _show_variant(self, code, variant + 1, lookup.variants, formation.level, formation.source_url)
+    self.campaign_hover_var.set("Chọn ô để xem Tatari")
+    action = "Tiếp tục" if self._campaign_waiting_for_edit else "Start"
+    self.campaign_status_var.set(f"Đã chọn đội {variant + 1} cho màn {code}. Bấm {action} để dùng.")
 
 
 def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
@@ -148,15 +215,14 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
         case "campaign_formation":
             code = f"{event['chapter']}-{event['stage']}"
             self.campaign_status_var.set(f"Đã nạp đội hình đề xuất cho màn {code}")
-            label = f"Màn {code} · Đội {event.get('variant', 1)}/{event.get('variants', 1)}"
-            if event["level"]:
-                label += f" · {event['level']}"
-            self.campaign_stage_var.set(label)
-            self._campaign_source_url = event["source_url"]
-            self.campaign_source_var.set(
-                f"Nguồn: {event['source_url']}" if event["source_url"] else ""
+            label = _show_variant(
+                self,
+                code,
+                event.get("variant", 1),
+                event.get("variants", 1),
+                event["level"],
+                event["source_url"],
             )
-            self._render_campaign_board()
             self.append_log("Đội hình", label, module="campaign")
             for error in event["errors"]:
                 self.append_log("Nguồn lỗi", error, module="campaign")
@@ -165,8 +231,8 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 return True
             self._campaign_waiting_for_edit = True
             self.campaign_start_button.configure(text="Tiếp tục", state="normal")
-            self.campaign_customize_button.configure(state="normal")
-            self.campaign_status_var.set("Chọn Tatari trên bảng rồi bấm Tiếp tục.")
+            set_editable(self, True)
+            self.campaign_status_var.set("Chọn đội hoặc chỉnh Tatari rồi bấm Tiếp tục.")
         case "campaign_deploy_progress":
             self.campaign_status_var.set(event["message"])
             self.append_log("Triển khai", event["message"], module="campaign")
@@ -201,7 +267,6 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 module="campaign",
             )
         case "campaign_waiting_for_bar":
-            self.campaign_status_var.set("Chưa nhận diện được thanh số lượng Tatari trên màn game.")
             if not getattr(self, "_campaign_wait_notice_logged", False):
                 self.append_log(
                     "Chờ đội hình",

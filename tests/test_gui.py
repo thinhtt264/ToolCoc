@@ -1662,6 +1662,79 @@ def test_campaign_third_loss_shows_dialog(monkeypatch):
     assert dialogs == [("Chiến dịch đã dừng", "Ải 36-5 đã thua 3 lần. Tool đã dừng.")]
 
 
+def test_campaign_waiting_for_bar_keeps_current_status():
+    from gametool.ui.tabs.campaign import tab
+
+    window = object.__new__(GameToolWindow)
+    logs = []
+    window.append_log = lambda *args, **kwargs: logs.append(args)
+    status = SimpleNamespace(value="Đã mở Trùm")
+    status.set = lambda value: setattr(status, "value", value)
+    window.campaign_status_var = status
+
+    for _ in range(2):
+        assert tab.handle_event(window, {"event": "campaign_waiting_for_bar"})
+    assert status.value == "Đã mở Trùm"
+    assert len(logs) == 1
+
+
+@pytest.mark.usefixtures("collect_tk_cycles")
+def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, monkeypatch):
+    from gametool.features.campaign.formations import resolve_campaign_positions
+    from gametool.ui import event_pump
+    from gametool.ui.tabs.campaign import tab
+
+    monkeypatch.setattr("gametool.ui.app.data_root", lambda: tmp_path)
+    monkeypatch.setattr("gametool.ui.app.PUBLIC_KEYS", {})
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk display unavailable")
+    root.withdraw()
+    try:
+        window = GameToolWindow(root)
+        previous, following = window.campaign_variant_buttons
+        assert previous.instate(["disabled"]) and following.instate(["disabled"])
+        assets = Path(__file__).resolve().parents[1] / "assets"
+
+        def load(stage, variant=0):
+            return resolve_campaign_positions(stage, assets, variant=variant)
+
+        runtime = SimpleNamespace(formation=load)
+        monkeypatch.setattr(window.campaign_runtime_cache, "get", lambda: runtime)
+        monkeypatch.setattr(window, "_start_checked_worker", lambda *_: None)
+        editor = window._campaign_editor
+        editor.load("35-36", load("35-36"))
+        event_pump.handle_event(window, {"event": "worker_done"})
+        previous.invoke()
+        assert "Đội 3/3" in window.campaign_stage_var.get()
+        following.invoke()
+        assert "Đội 1/3" in window.campaign_stage_var.get()
+        following.invoke()
+        second = load("35-36", 1)
+        assert editor.active_lookup() == second
+        assert window.campaign_stage_var.get() == f"Màn 35-36 · Đội 2/3 · {second.formation.level}"
+        for row, units in zip(window.campaign_cells, second.formation.board, strict=True):
+            for cell, unit in zip(row, units, strict=True):
+                assert bool(cell.cget("image")) == (unit is not None)
+        window.campaign_customize_button.invoke()
+        window.start_campaign()
+        assert previous.instate(["disabled"]) and following.instate(["disabled"])
+        assert editor.variant_for("35-36") == 1
+        window.worker = SimpleNamespace(is_alive=lambda: True)
+        tab.handle_event(window, {"event": "campaign_manual_ready", "stage": "35-36"})
+        following.invoke()
+        assert editor.active_lookup() == load("35-36", 2)
+        window.start_campaign()
+        assert window._campaign_resume.is_set()
+        assert previous.instate(["disabled"]) and following.instate(["disabled"])
+        editor.load("1-1", load("1-1"))
+        event_pump.handle_event(window, {"event": "worker_done"})
+        assert previous.instate(["disabled"]) and following.instate(["disabled"])
+    finally:
+        root.destroy()
+
+
 @pytest.mark.usefixtures("collect_tk_cycles")
 def test_campaign_images_and_log_are_visible_together(tmp_path: Path, monkeypatch):
     from gametool.features.campaign.formations import resolve_campaign_positions
@@ -1699,6 +1772,32 @@ def test_campaign_images_and_log_are_visible_together(tmp_path: Path, monkeypatc
         window.campaign_customize_button.invoke()
         assert window.campaign_customize_button.cget("text") == "Dùng đề xuất"
         assert window._campaign_editor.manual_enabled
+
+        # The reported window's client area excludes the Windows title and menu bars.
+        capture = cv2.imread(str(Path(__file__).parent / "fixtures/campaign_clipped_client.png"))
+        height, width = capture.shape[:2]
+        window.campaign_stage_var.set("Màn 21-71 · Đội 1/3 · Lv.407")
+        window.campaign_source_var.set("")
+        initial_image_height = next(iter(window._campaign_images.values())).height()
+        for geometry in (f"{width}x{height}", "800x580", "940x760"):
+            root.geometry(geometry)
+            root.update_idletasks()
+            board = window.campaign_cells[0][0].master
+            stage_row = window.campaign_source_label.master
+            gap = board.winfo_rooty() - (stage_row.winfo_rooty() + stage_row.winfo_height())
+            assert 0 <= gap <= 6
+            heights = []
+            for row in window.campaign_cells:
+                for cell in row:
+                    assert cell.winfo_ismapped()
+                    assert cell.winfo_y() + cell.winfo_height() <= board.winfo_height()
+                    heights.append(cell.winfo_height())
+            assert len(heights) == 25
+            assert max(heights) - min(heights) <= 1
+            assert window.campaign_cells[2][0].cget("image")
+            assert all(image.height() <= min(heights) for image in window._campaign_images.values())
+            assert window.campaign_log.winfo_ismapped()
+        assert next(iter(window._campaign_images.values())).height() == initial_image_height
     finally:
         window._campaign_images.clear()
         del window

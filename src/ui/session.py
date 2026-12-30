@@ -16,6 +16,7 @@ from gametool.desktop.session import (
 )
 from gametool.features.campaign.metrics import CampaignMetrics
 from gametool.observability import track_module_started
+from gametool.ui.tabs.campaign import tab as campaign
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -71,6 +72,7 @@ def stop(self: GameToolWindow) -> None:
     elif module == "campaign":
         stop_button = self.campaign_stop_button
         if getattr(self, "_campaign_waiting_for_edit", False):
+            campaign.set_editable(self, False)
             self._campaign_resume.set()
             self._campaign_waiting_for_edit = False
             self.campaign_start_button.configure(text="Start", state="disabled")

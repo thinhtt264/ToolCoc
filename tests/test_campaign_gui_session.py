@@ -387,10 +387,11 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(tmp_path
 
 
 @pytest.mark.parametrize(
-    "manual, expected, fail_once", [(False, 9, False), (True, 3, False), (False, 9, True)]
+    "manual, expected, fail_once, start_variant",
+    [(False, 9, False, 0), (True, 3, False, 0), (False, 9, True, 0), (False, 9, False, 1)],
 )
 def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
-    tmp_path, monkeypatch, manual, expected, fail_once
+    tmp_path, monkeypatch, manual, expected, fail_once, start_variant
 ):
     from gametool.features.campaign import runner as gui
 
@@ -426,6 +427,8 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     window.campaign_control = DesktopControl()
     window._campaign_editor = CampaignFormationSelection()
     window._campaign_editor.manual_enabled = manual
+    if start_variant:
+        window._campaign_editor.load("35-36", load("35-36", start_variant), start_variant)
     _confirm_each_manual_prompt(window, monkeypatch)
 
     class Source:
@@ -510,7 +513,8 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     assert sum(e["event"] == "campaign_manual_ready" for e in events) == (3 if manual else 0)
     assert len(battles) == expected
     assert len(taps) == expected + 1
-    assert rebuilt == [formation_signature(load("35-36", i)) for i in range(expected // 3)]
+    order = [(start_variant + i) % 3 for i in range(expected // 3)]
+    assert rebuilt == [formation_signature(load("35-36", i)) for i in order]
     assert old.read_text() == original
 
 

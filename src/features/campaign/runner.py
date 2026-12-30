@@ -536,23 +536,30 @@ def run_campaign(
                     if code != loss_tracker.stage:
                         pending_losses = None
                     loss_tracker.enter(code)
-                    previous_variant = loss_tracker.variant
+                    previous_variant = editor.variant_for(code)
+                    variant = previous_variant
+                    checked = 0
                     while True:
-                        variant = loss_tracker.variant
                         lookup = runtime.formation(code, variant) if variant else runtime.formation(code)
-                        editor.load(code, lookup)
-                        active = editor.active_lookup()
+                        if editor.manual_enabled:
+                            editor.load(code, lookup, variant)
+                            active = editor.active_lookup()
+                        else:
+                            active = lookup
                         selected = formation_signature(active) if active.formation else None
                         if lookup.errors or loss_tracker.count(selected) < 3:
                             break
-                        if editor.manual_enabled or variant + 1 >= lookup.variants:
+                        checked += 1
+                        if editor.manual_enabled or checked >= lookup.variants:
                             emit({
                                 "event": "campaign_retry", "stage": code, "losses": 3,
                                 "reason": "loss_limit",
                                 "variants": 1 if editor.manual_enabled else lookup.variants,
                             })
                             return
-                        loss_tracker.variant += 1
+                        variant = (variant + 1) % lookup.variants
+                    if not editor.manual_enabled:
+                        editor.load(code, lookup, variant)
                     if pending_losses is not None:
                         reason = "retry"
                         if previous_variant != variant:
@@ -624,6 +631,7 @@ def run_campaign(
                             continue
                         frame = latest
                     lookup = editor.active_lookup()
+                    variant = editor.variant_for(code)
                     signature = formation_signature(lookup) if formation is not None else None
                     if loss_tracker.count(signature) >= 3:
                         # Manual edits may select a previously exhausted team.

@@ -114,7 +114,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 self.campaign_stop_button.configure(state="disabled")
                 self.campaign_start_button.configure(text="Start")
             if hasattr(self, "campaign_customize_button"):
-                self.campaign_customize_button.configure(state="normal")
+                campaign.set_editable(self, True)
             self._campaign_waiting_for_edit = False
             if self._clear_after_stop:
                 self._clear_after_stop = False
