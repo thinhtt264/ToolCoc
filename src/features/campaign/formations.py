@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import json
+import mmap
 import re
-from collections.abc import Callable
+import struct
 from dataclasses import dataclass
-from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Protocol, cast
-from urllib.error import URLError
-from urllib.parse import urljoin, urlsplit
-from urllib.request import Request, urlopen
+from typing import Protocol
 
 from gametool.tatari_assets import TatariCatalog, TatariReference
 
@@ -34,10 +31,11 @@ class CampaignFormation:
     level: str
     source_url: str
     board: CampaignMatrix
+    variants: int = 1
 
 
 class CampaignFormationProvider(Protocol):
-    def get(self, chapter: int, stage: int) -> CampaignFormation | None: ...
+    def get(self, chapter: int, stage: int, variant: int = 0) -> CampaignFormation | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +66,10 @@ class FormationLookup:
     formation: CampaignFormation | None
     provider: str | None
     errors: tuple[str, ...]
+
+    @property
+    def variants(self) -> int:
+        return self.formation.variants if self.formation else 0
 
     @property
     def positions(self) -> tuple[CampaignPlacement, ...]:
@@ -106,11 +108,11 @@ class CampaignFormationResolver:
             raise ValueError("At least one campaign formation provider is required")
         self.providers = providers
 
-    def resolve(self, chapter: int, stage: int) -> FormationLookup:
+    def resolve(self, chapter: int, stage: int, variant: int = 0) -> FormationLookup:
         errors: list[str] = []
         for provider in self.providers:
             try:
-                formation = provider.get(chapter, stage)
+                formation = provider.get(chapter, stage, variant)
                 if formation is None:
                     continue
                 if formation.chapter != chapter or stage not in formation.stages:
@@ -121,210 +123,92 @@ class CampaignFormationResolver:
         return FormationLookup(None, None, tuple(errors))
 
 
-def _resolve_board(board: list[Any], tatari: TatariCatalog) -> CampaignMatrix:
-    if len(board) != 5 or any(not isinstance(row, list) or len(row) != 5 for row in board):
-        raise ValueError("Campaign formation must use a 5×5 board")
-    rows: list[tuple[TatariReference | None, ...]] = []
-    for row in board:
-        cells: list[TatariReference | None] = []
-        for name in row:
-            if name is None:
-                cells.append(None)
-            elif isinstance(name, str):
-                matches = tatari.find_name(name)
-                if not matches and name.endswith("-glitter"):
-                    matches = tatari.find_name(name.removesuffix("-glitter"))
-                if len(matches) != 1:
-                    raise ValueError(f"Unknown or ambiguous Tatari: {name}")
-                cells.append(matches[0])
-            else:
-                raise ValueError("Invalid campaign formation cell")
-        rows.append(tuple(cells))
-    return tuple(rows)
-
-
 class BundledFormationProvider:
+    """Read only one indexed board at a time. All offsets are little-endian."""
+
+    header = struct.Struct("<4s6I")
+    link = struct.Struct("<IH")
+    board = struct.Struct("<25H")
+
     def __init__(self, asset_root: Path, tatari: TatariCatalog | None = None):
         self.asset_root = asset_root
         self.tatari = tatari
-        self._by_stage: dict[tuple[int, int], CampaignFormation] | None = None
-
-    def _load(self) -> dict[tuple[int, int], CampaignFormation]:
-        path = self.asset_root / "campaign/formations.json"
-        data: Any = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, list):
-            raise TypeError("Campaign formations must be a list")
-        tatari = self.tatari or TatariCatalog(self.asset_root)
-        by_stage: dict[tuple[int, int], CampaignFormation] = {}
-        for item in data:
-            if not isinstance(item, dict):
-                raise TypeError("Invalid campaign formation")
-            chapter, stages, level, source_url, board = (
-                item.get("chapter"),
-                item.get("stages"),
-                item.get("level"),
-                item.get("source_url"),
-                item.get("board"),
-            )
-            if (
-                type(chapter) is not int
-                or chapter < 1
-                or not isinstance(stages, list)
-                or not stages
-                or any(type(value) is not int or value < 1 for value in stages)
-                or not isinstance(level, str)
-                or not isinstance(source_url, str)
-                or not isinstance(board, list)
-            ):
-                raise ValueError("Invalid campaign formation data")
-            formation = CampaignFormation(
-                chapter, tuple(stages), level, source_url, _resolve_board(board, tatari)
-            )
-            for current_stage in stages:
-                key = (chapter, current_stage)
-                if key in by_stage:
-                    raise ValueError(f"Duplicate campaign formation: {chapter}-{current_stage}")
-                by_stage[key] = formation
-        return by_stage
-
-    def get(self, chapter: int, stage: int) -> CampaignFormation | None:
-        self.preload()
-        assert self._by_stage is not None
-        return self._by_stage.get((chapter, stage))
+        self._data: mmap.mmap | None = None
 
     def preload(self) -> None:
-        if self._by_stage is None:
-            self._by_stage = self._load()
-
-
-class _CritterStageParser(HTMLParser):
-    def __init__(self, chapter: int, stage: int):
-        super().__init__(convert_charrefs=True)
-        self.chapter = chapter
-        self.stage = stage
-        self.active = False
-        self.stages: tuple[int, ...] = ()
-        self.article_id = ""
-        self.level = ""
-        self.capture_level = False
-        self.board_depth = 0
-        self.cell_index = -1
-        self.cells: list[str | None] = [None] * 25
-        self.result: tuple[tuple[int, ...], str, str, list[str | None]] | None = None
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        values = dict(attrs)
-        classes = (values.get("class") or "").split()
-        if tag == "article" and "stage" in classes:
-            stages = tuple(
-                int(value)
-                for value in (values.get("data-stages") or "").split(",")
-                if value.isdecimal()
-            )
-            self.active = values.get("data-chapter") == str(self.chapter) and self.stage in stages
-            if self.active:
-                self.stages = stages
-                self.article_id = values.get("id") or ""
-                self.level = ""
-                self.cells = [None] * 25
-                self.cell_index = -1
+        if self._data is not None:
             return
-        if not self.active:
-            return
-        if tag == "span" and "level" in classes:
-            self.capture_level = True
-        if tag == "div":
-            if self.board_depth:
-                self.board_depth += 1
-                if "cell" in classes:
-                    self.cell_index += 1
-            elif "board" in classes:
-                self.board_depth = 1
-                self.cell_index = -1
-        elif tag == "img" and self.board_depth and 0 <= self.cell_index < 25:
-            url = urljoin("https://critterformations.com", values.get("src") or "")
-            parsed = urlsplit(url)
+        with (self.asset_root / "campaign/formations.bin").open("rb") as source:
+            data = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            magic, version, chapters, width, size, links, boards = self.header.unpack_from(data)
+            self._index = self.header.size + size
+            self._links = self._index + (chapters * width + 1) * 4
+            self._boards = self._links + links * self.link.size
             if (
-                parsed.scheme == "https"
-                and parsed.netloc == "critterformations.com"
-                and parsed.path.startswith("/sprites/")
-                and parsed.path.endswith(".png")
+                magic != b"TCFM"
+                or version != 1
+                or not chapters
+                or not width
+                or self._boards + boards * self.board.size != len(data)
+                or struct.unpack_from("<I", data, self._index)[0] != 0
+                or struct.unpack_from("<I", data, self._links - 4)[0] != links
             ):
-                self.cells[self.cell_index] = Path(parsed.path).stem
+                raise ValueError("Invalid campaign catalog")
+            self.chapters, self.width = chapters, width
+            self._link_count, self._board_count = links, boards
+            self.tatari = self.tatari or TatariCatalog(self.asset_root)
+            self._units: list[TatariReference | None] = [None]
+            for family, tier in json.loads(data[self.header.size : self._index]):
+                unit = self.tatari.get(family, tier)
+                if unit is None:
+                    raise ValueError(f"Unknown campaign Tatari: {family} T{tier}")
+                self._units.append(unit)
+            self._data = data
+        except Exception:
+            data.close()
+            raise
 
-    def handle_data(self, data: str) -> None:
-        if self.active and self.capture_level:
-            self.level += data
+    def close(self) -> None:
+        if self._data is not None:
+            self._data.close()
+            self._data = None
 
-    def handle_endtag(self, tag: str) -> None:
-        if not self.active:
-            return
-        if tag == "span" and self.capture_level:
-            self.capture_level = False
-        elif tag == "div" and self.board_depth:
-            self.board_depth -= 1
-        elif tag == "article":
-            if self.cell_index == 24 and any(self.cells):
-                self.result = (self.stages, self.article_id, self.level.strip(), self.cells[:])
-            self.active = False
-            self.board_depth = 0
-
-
-def _fetch_critter_page(chapter: int) -> str:
-    request = Request(
-        f"https://critterformations.com/chapter/{chapter}/",
-        headers={"User-Agent": "GameTool/2"},
-    )
-    with urlopen(request, timeout=8) as response:
-        if urlsplit(response.geturl()).hostname != "critterformations.com":
-            raise ValueError("Campaign source redirected to another host")
-        payload = cast(bytes, response.read(4_000_001))
-    if len(payload) > 4_000_000:
-        raise ValueError("Campaign source page is too large")
-    return payload.decode("utf-8")
-
-
-class CritterFormationsProvider:
-    def __init__(
-        self,
-        asset_root: Path,
-        fetch_page: Callable[[int], str] | None = None,
-        tatari: TatariCatalog | None = None,
-    ):
-        self.asset_root = asset_root
-        self.fetch_page = fetch_page or _fetch_critter_page
-        self._tatari = tatari
-        self._pages: dict[int, str] = {}
-
-    def get(self, chapter: int, stage: int) -> CampaignFormation | None:
-        page = self._pages.get(chapter)
-        if page is None:
-            try:
-                page = self.fetch_page(chapter)
-            except (TimeoutError, URLError):
-                page = self.fetch_page(chapter)
-        parser = _CritterStageParser(chapter, stage)
-        parser.feed(page)
-        if parser.result is None:
+    def get(self, chapter: int, stage: int, variant: int = 0) -> CampaignFormation | None:
+        self.preload()
+        data = self._data
+        assert data is not None
+        if not (1 <= chapter <= self.chapters and 1 <= stage <= self.width):
             return None
-        stages, article_id, level, cells = parser.result
-        if self._tatari is None:
-            self._tatari = TatariCatalog(self.asset_root)
-        board = _resolve_board(
-            [cells[index : index + 5] for index in range(0, 25, 5)], self._tatari
+        slot = (chapter - 1) * self.width + stage - 1
+        start, end = struct.unpack_from("<II", data, self._index + slot * 4)
+        if not start <= end <= self._link_count:
+            raise ValueError("Invalid campaign stage offsets")
+        if start == end:
+            return None
+        if not 0 <= variant < end - start:
+            raise IndexError("Invalid campaign variant")
+        number, level = self.link.unpack_from(
+            data, self._links + (start + variant) * self.link.size
         )
-        url = f"https://critterformations.com/chapter/{chapter}/"
-        if article_id:
-            url += f"#{article_id}"
-        formation = CampaignFormation(chapter, stages, level, url, board)
-        self._pages[chapter] = page
-        return formation
+        if number >= self._board_count:
+            raise ValueError("Invalid campaign board index")
+        cells = self.board.unpack_from(data, self._boards + number * self.board.size)
+        units = tuple(self._units[cell] for cell in cells)
+        families = [unit.family for unit in units if unit]
+        if not 1 <= len(families) <= 15 or len(set(families)) != len(families):
+            raise ValueError("Invalid campaign board")
+        matrix = tuple(units[i : i + 5] for i in range(0, 25, 5))
+        return CampaignFormation(
+            chapter, (stage,), f"Lv.{level}" if level else "", "", matrix, end - start
+        )
 
 
 def resolve_campaign_positions(
     stage_code: str,
     asset_root: Path,
     resolver: CampaignFormationResolver | None = None,
+    variant: int = 0,
 ) -> FormationLookup:
     """Resolve a chapter-stage code to 1-based Tatari positions and source details."""
     match = STAGE_CODE_PATTERN.fullmatch(stage_code)
@@ -333,11 +217,13 @@ def resolve_campaign_positions(
     chapter, stage = (int(value) for value in match.groups())
     if chapter < 1 or stage < 1:
         raise ValueError("Chapter and stage must be positive")
-    selected = resolver or CampaignFormationResolver(
-        BundledFormationProvider(asset_root),
-        CritterFormationsProvider(asset_root),
-    )
-    return selected.resolve(chapter, stage)
+    if resolver is not None:
+        return resolver.resolve(chapter, stage, variant)
+    provider = BundledFormationProvider(asset_root)
+    try:
+        return CampaignFormationResolver(provider).resolve(chapter, stage, variant)
+    finally:
+        provider.close()
 
 
 def get_campaign_deployment_groups(

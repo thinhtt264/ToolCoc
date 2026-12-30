@@ -20,7 +20,6 @@ from gametool.features.campaign.deployment.recall import (
 from gametool.features.campaign.formations import (
     BundledFormationProvider,
     CampaignFormationResolver,
-    CritterFormationsProvider,
     FormationLookup,
     resolve_campaign_positions,
 )
@@ -61,9 +60,7 @@ class CampaignRuntime:
         self.catalog = TatariCatalog(asset_root)
         self.bundled = BundledFormationProvider(asset_root, self.catalog)
         self.bundled.preload()
-        self.resolver = CampaignFormationResolver(
-            self.bundled, CritterFormationsProvider(asset_root, tatari=self.catalog)
-        )
+        self.resolver = CampaignFormationResolver(self.bundled)
         self.home = CampaignHomeDetector(asset_root / "campaign/home_reference.png")
         self.game_home_battle = GameHomeBattleDetector(
             asset_root / "campaign/game_home_swords.png"
@@ -79,8 +76,8 @@ class CampaignRuntime:
         self.board = CampaignBoardDetector(asset_root, self.catalog)
         self.count = CampaignDeploymentCountReader(asset_root)
 
-    def formation(self, stage_code: str) -> FormationLookup:
-        return resolve_campaign_positions(stage_code, self.asset_root, self.resolver)
+    def formation(self, stage_code: str, variant: int = 0) -> FormationLookup:
+        return resolve_campaign_positions(stage_code, self.asset_root, self.resolver, variant)
 
     def diagnose(
         self,

@@ -1384,6 +1384,7 @@ def test_campaign_worker_keeps_battle_state_when_speed_icon_is_missed(
         formation_calls.append(stage)
         return SimpleNamespace(
             formation=formation if len(formation_calls) == 1 else None,
+            variants=1,
             errors=(),
             provider="test",
         )
@@ -1630,7 +1631,12 @@ def test_campaign_images_and_log_are_visible_together(tmp_path: Path, monkeypatc
 
         assert window._campaign_warm_started
         assert not window.campaign_keep_winning.get()
-        assert window.campaign_capture_mode.get() == "Auto"
+        controls = window.campaign_start_button.master.winfo_children()
+        assert not any(widget.winfo_class() == "TCombobox" for widget in controls)
+        assert not any(
+            widget.winfo_class() == "TLabel" and widget.cget("text") == "Chụp ảnh"
+            for widget in controls
+        )
         assert window.campaign_cells[2][0].cget("image")
         assert window.campaign_cells[2][0].cget("text") == ""
         assert window.campaign_log.winfo_ismapped()

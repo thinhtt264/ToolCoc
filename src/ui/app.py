@@ -101,7 +101,6 @@ class GameToolWindow:
     treasure_button: ttk.Button
     campaign_customize_button: ttk.Button
     campaign_keep_winning: tk.BooleanVar
-    campaign_capture_mode: tk.StringVar
     campaign_status_var: tk.StringVar
     campaign_stage_var: tk.StringVar
     campaign_source_var: tk.StringVar
@@ -555,9 +554,7 @@ class GameToolWindow:
             return
         if self.worker is not None:
             return
-        if hasattr(self, "campaign_capture_mode"):
-            self._campaign_editor.capture_mode = self.campaign_capture_mode.get().lower()
-            self._campaign_editor.keep_winning = self.campaign_keep_winning.get()
+        self._campaign_editor.keep_winning = self.campaign_keep_winning.get()
         self.active_module = "campaign"
         self.campaign_control.stop_event.clear()
         self._campaign_resume.clear()

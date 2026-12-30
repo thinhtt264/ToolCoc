@@ -374,17 +374,31 @@ class CampaignStageReader:
             if best_score < minimum_score:
                 return None
             if best_score - second_score < gap:
-                if (best_digit, second_digit) != ("9", "0") or closed_loops != 1:
+                if {best_digit, second_digit} != {"9", "0"} or closed_loops != 1:
                     return None
+                if any(best_score - score < gap for d, score in scores.items() if d not in "09"):
+                    return None
+                # The inverted glyph has a one-pixel border. A 9 has a short
+                # upper loop and a tail, while a 0 has a tall, centered loop.
                 holes = [
-                    int(hole_height)
+                    (int(y) - 1, int(hole_height))
                     for x, y, width, hole_height, _ in component_stats[1:]
                     if x > 0
                     and y > 0
                     and x + width < inverted.shape[1]
                     and y + hole_height < inverted.shape[0]
                 ]
-                if len(holes) != 1 or holes[0] * 2 >= height:
+                if len(holes) != 1:
+                    return None
+                top, loop_height = holes[0]
+                center = (top + loop_height / 2) / height
+                if 0.25 <= loop_height / height < 0.5 and center < 0.4:
+                    best_digit = "9"
+                elif loop_height / height >= 0.6 and 0.4 <= center <= 0.6:
+                    best_digit = "0"
+                else:
+                    return None
+                if scores[best_digit] < minimum_score:
                     return None
             values.append(best_digit)
         return int("".join(values[:before_dash])), int("".join(values[before_dash:]))

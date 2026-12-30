@@ -12,10 +12,23 @@ from gametool.core import Frame, Point
 from gametool.desktop.session import DesktopControl
 from gametool.features.campaign.deployment.direct import formation_signature
 from gametool.features.campaign.formations import FormationLookup, resolve_campaign_positions
-from gametool.features.campaign.retry import CampaignLossTracker
 from gametool.features.campaign.selection import CampaignFormationSelection
 from gametool.tatari_assets import TatariCatalog
 from gametool.ui.app import GameToolWindow
+
+
+def _confirm_each_manual_prompt(window, monkeypatch):
+    window._campaign_resume = Event()
+    publish = window.messages.put
+
+    def confirm(message):
+        if message["event"] == "campaign_manual_ready":
+            if window._campaign_resume.is_set():
+                pytest.fail("Previous manual confirmation must be cleared")
+            window._campaign_resume.set()
+        publish(message)
+
+    monkeypatch.setattr(window.messages, "put", confirm)
 
 
 @pytest.mark.parametrize("saved", [True, False])
@@ -169,8 +182,7 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
         editor.manual_enabled = True
         editor.set_cell(3, 1, TatariCatalog(assets).get("Manteeny", 1))
         window._campaign_editor = editor
-        window._campaign_resume = Event()
-        window._campaign_resume.set()
+        _confirm_each_manual_prompt(window, monkeypatch)
     phase = ["deployment"]
     losses = [0]
     rebuilt = []
@@ -218,7 +230,7 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
         if phase[0] == "battle" and not losses[0]:
             losses[0] = 1
             phase[0] = "deployment"
-            return SimpleNamespace(stage="35-36", losses=1, reason="retry")
+            return SimpleNamespace(stage="35-35", losses=1, reason="retry")
         return None
 
     runtime = SimpleNamespace(
@@ -227,7 +239,7 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
             detect=lambda image: 0.99 if image[0, 0, 0] == 1 else None,
         ),
         stage=SimpleNamespace(
-            read=lambda image: (35, 36) if image is battle or losses[0] and not manual else (35, 35)
+            read=lambda image: (35, 35)
         ),
         formation=lambda stage: changed if formation_changes and losses[0] else first,
         board=SimpleNamespace(rank_slots=lambda *args: pytest.fail("Unexpected full board scan")),
@@ -374,15 +386,36 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(tmp_path
     assert not any(event["event"] == "campaign_retry" for event in window.messages.queue)
 
 
-def test_campaign_gui_reuses_persisted_formation_after_restart_on_defeat(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "manual, expected, fail_once", [(False, 9, False), (True, 3, False), (False, 9, True)]
+)
+def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
+    tmp_path, monkeypatch, manual, expected, fail_once
+):
     from gametool.features.campaign import runner as gui
 
     assets = Path(__file__).resolve().parents[1] / "assets"
     lookup = resolve_campaign_positions("35-35", assets)
     output = tmp_path / "campaign/output"
-    tracker = CampaignLossTracker(output / "losses.json", "one")
-    tracker.remember_deployed(formation_signature(lookup))
-    tracker.record()
+    output.mkdir(parents=True)
+    old = output / "losses.json"
+    original = json.dumps({"accounts": {"one": {"losses": 3, "formation": json.dumps(formation_signature(lookup))}}})
+    old.write_text(original)
+    rebuilt = []
+    from gametool.features.campaign.formations import BundledFormationProvider
+    provider = BundledFormationProvider(assets)
+
+    def load(stage, variant=0):
+        return FormationLookup(provider.get(35, 36, variant), "local", ())
+
+    def deploy(frame, lookup, *args, **kwargs):
+        nonlocal fail_once
+        if fail_once and len(rebuilt) == 1:
+            fail_once = False
+            raise RuntimeError("Reconnect during second team deployment")
+        rebuilt.append(formation_signature(lookup))
+        return SimpleNamespace(frame=frame, deployed=())
+
     deployment = Frame(np.full((960, 540, 3), 1, np.uint8), 0.0, 1)
     defeat = Frame(np.full((960, 540, 3), 2, np.uint8), 0.0, 2)
     phase = ["defeat"]
@@ -391,6 +424,9 @@ def test_campaign_gui_reuses_persisted_formation_after_restart_on_defeat(tmp_pat
     window = GameToolWindow.__new__(GameToolWindow)
     window.messages = Queue()
     window.campaign_control = DesktopControl()
+    window._campaign_editor = CampaignFormationSelection()
+    window._campaign_editor.manual_enabled = manual
+    _confirm_each_manual_prompt(window, monkeypatch)
 
     class Source:
         raw_width = 1080
@@ -420,6 +456,7 @@ def test_campaign_gui_reuses_persisted_formation_after_restart_on_defeat(tmp_pat
         phase[0] = "deployment"
 
     def start_battle(*args):
+        assert len(battles) < expected
         battles.append(True)
         phase[0] = "defeat"
         return SimpleNamespace(frame=defeat, started=True)
@@ -432,7 +469,7 @@ def test_campaign_gui_reuses_persisted_formation_after_restart_on_defeat(tmp_pat
         stage=SimpleNamespace(
             read=lambda image: (35, 36) if image is deployment.image else None,
         ),
-        formation=lambda stage: lookup,
+        formation=load,
         board=SimpleNamespace(),
         count=SimpleNamespace(),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
@@ -454,7 +491,7 @@ def test_campaign_gui_reuses_persisted_formation_after_restart_on_defeat(tmp_pat
     monkeypatch.setattr(
         gui,
         "deploy_formation_direct",
-        lambda *args, **kwargs: pytest.fail("Same formation should not be recalled"),
+        deploy,
     )
     monkeypatch.setattr(gui, "start_auto_battle", start_battle)
 
@@ -464,16 +501,21 @@ def test_campaign_gui_reuses_persisted_formation_after_restart_on_defeat(tmp_pat
     assert {event["event"] for event in events} >= {
         "campaign_retry", "campaign_formation_reused", "campaign_battle"
     }
-    assert [event["losses"] for event in events if event["event"] == "campaign_retry"] == [2, 3]
-    assert [event["reason"] for event in events if event["event"] == "campaign_retry"] == [
-        "retry", "loss_limit"
-    ]
-    assert battles == [True]
-    assert len(taps) == 2
-    assert tracker.count() == 3
+    retry = [event for event in events if event["event"] == "campaign_retry"]
+    assert [event["losses"] for event in retry] == [1, 2, 3] * (expected // 3)
+    assert [e["reason"] for e in retry] == (
+        ["retry", "retry", "rotate"] * (expected // 3 - 1) + ["retry", "retry", "loss_limit"]
+    )
+    assert not fail_once
+    assert sum(e["event"] == "campaign_manual_ready" for e in events) == (3 if manual else 0)
+    assert len(battles) == expected
+    assert len(taps) == expected + 1
+    assert rebuilt == [formation_signature(load("35-36", i)) for i in range(expected // 3)]
+    assert old.read_text() == original
 
 
-def test_campaign_gui_does_not_start_battle_after_failed_first_rebuild(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing", [False, True])
+def test_campaign_gui_does_not_start_battle_after_failed_first_rebuild(tmp_path, monkeypatch, missing):
     from gametool.features.campaign import runner as gui
     from gametool.features.campaign.deployment.direct import DirectDeploymentError
 
@@ -530,6 +572,10 @@ def test_campaign_gui_does_not_start_battle_after_failed_first_rebuild(tmp_path,
     )
     def failed_deployment(*args, **kwargs):
         deployments.append(True)
+        if missing:
+            raise gui.MissingTatariError("missing", frame, {"missing": [
+                {"name": "Charflutter", "tier": 3}, {"name": "Frostique", "tier": 3}
+            ]})
         raise DirectDeploymentError("Final count mismatch", frame, {"expected_count": 15})
 
     monkeypatch.setattr(gui, "deploy_formation_direct", failed_deployment)
@@ -538,6 +584,22 @@ def test_campaign_gui_does_not_start_battle_after_failed_first_rebuild(tmp_path,
     window.run_campaign_worker()
 
     assert battles == []
+    if missing:
+        from gametool.ui.tabs.campaign import tab
+
+        assert deployments == [True]
+        alerts = [item for item in window.messages.queue if item["event"] == "campaign_missing_tatari"]
+        assert len(alerts) == 1
+        assert not any(e["event"] in ("campaign_worker_retry", "campaign_retry") for e in window.messages.queue)
+        dialogs = []
+        window.root = object()
+        window.append_log = lambda *args, **kwargs: None
+        window.campaign_status_var = SimpleNamespace(set=lambda value: None)
+        monkeypatch.setattr(tab.messagebox, "showerror", lambda title, msg, **kw: dialogs.append(msg))
+        assert tab.handle_event(window, alerts[0])
+        assert len(dialogs) == 1
+        assert all(x in dialogs[0] for x in ("35-35", "1/3", "Charflutter T3", "Frostique T3"))
+        return
     assert deployments == [True, True]
     assert sum(item["event"] == "campaign_worker_retry" for item in window.messages.queue) == 1
     assert any(

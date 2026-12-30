@@ -172,6 +172,20 @@ class DirectDeploymentError(RuntimeError):
         self.diagnostics = diagnostics
 
 
+class MissingTatariError(DirectDeploymentError):
+    """No matching units after a complete, readable roster scan."""
+
+    def describe(self, stage: str, team: str) -> str:
+        missing = self.diagnostics["missing"]
+        assert isinstance(missing, list)
+        names = "\n".join(f"• {unit['name']} T{unit['tier']}" for unit in missing)
+        return (
+            f"Đã dừng ở ải {stage} · {team}\n\n"
+            "Không tìm thấy các Tatari sau hoặc dạng tiến hóa tương ứng trong túi\n"
+            f"{names}\n\nVui lòng kiểm tra lại danh sách Tatari."
+        )
+
+
 def _quick_cached_roster_agreement(
     image: np.ndarray,
     point: Point,
@@ -918,6 +932,9 @@ def deploy_formation_direct(
         direction = -1
         final_rescan = False
         consecutive_rescans = 0
+        scan_complete = False
+        identified_card = False
+        unreadable_card = False
         for _ in range(160):
             if not wanted:
                 break
@@ -981,7 +998,9 @@ def deploy_formation_direct(
                     current.image, point, board, group.element, card_cache if cached else None
                 )
                 if card is None:
+                    unreadable_card = True
                     continue
+                identified_card = True
                 seen_cards.append(portrait)
                 family = card.family.casefold()
                 if family not in wanted:
@@ -1406,6 +1425,7 @@ def deploy_formation_direct(
             if same:
                 if direction == 1:
                     if final_rescan:
+                        scan_complete = True
                         break
                     final_rescan = True
                     seen_cards.clear()
@@ -1432,7 +1452,15 @@ def deploy_formation_direct(
                 )
                 for placement in wanted.values()
             )
-            raise DirectDeploymentError(
+            failure = (
+                MissingTatariError
+                if scan_complete
+                and identified_card
+                and not unreadable_card
+                and wanted.keys().isdisjoint(seen_alternates)
+                else DirectDeploymentError
+            )
+            raise failure(
                 f"Tatari not found in roster: {names}",
                 current,
                 {

@@ -873,8 +873,13 @@ def test_stage_32_55_regression_rejects_wrong_family_and_landing():
     assert before is not None and after is not None
 
     runtime = CampaignRuntime(root / "assets")
-    lookup = resolve_campaign_positions("32-55", root / "assets")
-    armorjaw = next(placement for placement in lookup.positions if placement.tatari.name == "Armorjaw")
+    # The capture belongs to the Armorjaw layout, independent of the default recommendation.
+    armorjaw = next(
+        placement
+        for variant in range(runtime.formation("32-55").variants)
+        for placement in runtime.formation("32-55", variant).positions
+        if placement.tatari.name == "Armorjaw"
+    )
     selected = _identify_roster_card(before, Point(233, 645), runtime.board, "water", None)
 
     assert selected is None or selected.family == "Snowcub"
@@ -2027,6 +2032,25 @@ def test_direct_deploy_rechecks_roster_card_after_reversing_scroll(monkeypatch, 
 
     assert outcome.deployed == ("Pandaroot",)
     assert calls == [Point(276, 645), Point(276, 645)]
+
+
+@pytest.mark.parametrize("scan", ["wrong_family", "unreadable", "edge_only"])
+def test_direct_deploy_distinguishes_missing_family_after_final_scan(monkeypatch, scan):
+    from gametool.features.campaign.deployment import direct
+
+    frame, lookup, source, controller, board, reader, _, _ = _single_pandaroot_game()
+    from gametool.tatari_assets import TatariCatalog
+    wrong = TatariCatalog(Path(__file__).resolve().parents[1] / "assets").find_name("Snapshade")[0]
+    point = Point(42 if scan == "edge_only" else 276, 645)
+    monkeypatch.setattr(direct, "_visible_cards", lambda image: (point,))
+    monkeypatch.setattr(
+        direct, "_identify_roster_card", lambda *args: None if scan == "unreadable" else wrong
+    )
+    monkeypatch.setattr(direct, "_scroll_roster", lambda *args: (frame, True))
+    with pytest.raises(direct.DirectDeploymentError) as error:
+        direct.deploy_formation_direct(frame, lookup, source, controller, board, reader)
+    assert error.value.diagnostics["missing"][0]["name"] == "Pandaroot"
+    assert isinstance(error.value, direct.MissingTatariError) == (scan == "wrong_family")
 
 
 def test_direct_deploy_rechecks_last_roster_page_before_reporting_missing(monkeypatch):

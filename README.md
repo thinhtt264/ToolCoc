@@ -54,8 +54,8 @@ Mở màn triển khai đội hình Chiến dịch trên LDPlayer như ảnh m�
 và bấm **Start**. Tool kiểm tra độ phân giải 1080×1920, 480 DPI, rồi đối
 chiếu thanh **Đã triển khai** cùng hai nút **Triển Khai Nhanh** và **Tự Động Chiến Đấu**.
 Kết quả hiển thị trong tab và log riêng tại `%APPDATA%\GameTool\campaign\output`.
-Tool đọc mã màn bằng ảnh mẫu và nhận diện chữ số, rồi lấy đội hình tham khảo 5 × 5 từ
-[Critter Formations](https://critterformations.com/chapter/35/).
+Tool đọc mã màn bằng ảnh mẫu và nhận diện chữ số, rồi tra đội hình trong
+`assets/campaign/formations.bin`. Tất cả đề xuất được đọc ngoại tuyến, kể cả khi mất mạng.
 Ảnh Tatari của đội hình đề xuất hiện trên ma trận 5 × 5; đưa chuột lên ô để xem tên đầy đủ.
 Muốn thay đội hình, bấm **Tùy chỉnh** trước **Start**. Khi tool nạp đội hình và tạm dừng,
 bấm ô cần đổi, tìm Tatari theo tên hoặc hệ, chọn Tatari rồi bấm **Start** lần nữa để tiếp tục.
@@ -70,15 +70,18 @@ khiến cache miss và nhận diện lại. Xem [quy tắc nhận diện và ki�
 
 Mặc định tool xếp lại khi family hoặc ô trong đề xuất thay đổi. Bật **Giữ đội thắng đến khi thua hoặc gặp trùm**
 trước **Start** để giữ đội đủ 15 Tatari khi qua ải liền kề trong cùng chương. Chế độ **Tùy chỉnh** luôn ưu tiên
-đội do bạn chọn. **Chụp ảnh** có ba lựa chọn **Auto**, **WGC** và **ADB**. Auto dùng WGC trên LDPlayer
-và chuyển sang ADB khi cần. [Hướng dẫn monitor và benchmark](docs/campaign-performance.md) giải thích
+đội do bạn chọn. Tool tự chọn cách chụp màn hình khi chạy.
+[Hướng dẫn monitor và benchmark](docs/campaign-performance.md) giải thích
 cách đọc file `performance.jsonl` được ghi khi phiên kết thúc, kể cả khi bấm **Stop**.
 
-Mỗi đội hình đã đặt được thử tối đa 3 lần thua, kể cả qua nhiều màn; đội hình
-mới đặt sẽ reset bộ đếm. Khi đủ 3 lần thua, tool dừng và hiện dialog. Tool tự bấm
-**Chiến Đấu** trên bản đồ chương. Nếu gặp lỗi khi tìm family Tatari,
-tổng triển khai cuối không đủ, hoặc ảnh không rõ, tool tự chạy lại một lần từ màn hiện tại;
-nếu vẫn lỗi, tool dừng và ghi chẩn đoán tại thư mục log.
+Sau ba lần thua ở cùng ải, tool chuyển sang đội tiếp theo. Ví dụ, ải 64-67 có ba đội
+nên tool dừng sau tối đa chín trận thua. Nếu đang tùy chỉnh, tool dừng sau ba lần
+thua của đội đã chọn. Sang ải khác hoặc bấm **Start** cho lượt chạy mới sẽ đặt lại
+bộ đếm, kể cả sau khi bạn nâng cấp tài khoản. Tool không lưu số lần thua ra đĩa.
+
+Nếu đã quét và kiểm tra lại túi vẫn thiếu quân phù hợp, tool dừng ngay và liệt kê
+các Tatari chưa tìm thấy trong hộp thoại lỗi. Lỗi kỹ thuật khi đọc túi hoặc kéo quân
+vẫn được thử lại một lần trong cùng phiên và không tính là trận thua.
 Chẩn đoán lỗi kéo chứa số lượng, thẻ đã chọn, tọa độ kéo và thay đổi ảnh ở từng ô.
 
 Để thử trực tiếp trên AVD đang hiển thị màn Chiến dịch:
@@ -90,11 +93,23 @@ bun run test:campaign -- emulator-5554
 Lệnh này gọi cùng worker với tab Chiến dịch, tiếp tục theo dõi sau mỗi trận và ghi sự kiện
 JSON vào terminal. Bấm Ctrl+C để dừng. Ảnh và chẩn đoán nằm trong `output/campaign_e2e/`.
 
-Đội hình được chuẩn hóa thành `CampaignFormation` với lưới 5 × 5 và đường dẫn ảnh Tatari
-cục bộ. `CampaignFormationResolver` thử các nguồn theo thứ tự: bản JSON đóng gói trước,
-sau đó trang Critter Formations nếu màn không có trong bản lưu hoặc nguồn trước gặp lỗi.
-Nguồn mới chỉ cần triển khai `get(chapter, stage)` trả về `CampaignFormation | None` rồi
-thêm vào resolver. Lỗi từng nguồn được giữ trong kết quả tra cứu để hiển thị trong log.
+### Cập nhật kho đội hình dành cho developer
+
+Chạy `rtk bun run campaign:sync` khi muốn tải lại dữ liệu công khai
+từ [TaTaTool](https://tatatoolvn.com/vuot-ai) và [Critter Formations](https://critterformations.com/).
+Đóng tool trước khi thay asset trên Windows. Lệnh gộp cả dữ liệu cục bộ trong
+`scripts/campaign_seed.json`, loại đội trùng family và vị trí, kiểm tra từng biến thể
+rồi thay tệp nhị phân. Các đội xếp theo cấp đề xuất giảm dần, sau đó theo bố cục.
+Không có thứ tự ưu tiên theo website. Thêm nguồn ở `scripts/campaign_sources.py`
+và chuyển về cùng cấu trúc bản ghi trong `scripts/build_campaign.py`.
+
+Xem các đội bị loại tại `output/campaign-research/rejected.json`. Để dựng lại từ dữ liệu
+đã tải, dùng `rtk bun run campaign:sync -- --snapshot output/campaign-research/snapshot.json.gz`.
+Nếu số đội của một ải giảm, lệnh giữ nguyên asset cũ. Khi đã xác minh nguồn chủ động
+bỏ đội hình, có thể thêm `--allow-fewer-variants`. Lệnh vẫn từ chối nếu mất cả ải.
+Chỉ tệp nhị phân trong assets đi cùng bản phát hành. Build và chạy game đều không tải đội hình.
+
+### Tra đội hình
 
 Để nhập mã màn và xem object đội hình được đề xuất, chạy:
 
@@ -117,8 +132,8 @@ hình tham khảo theo mã màn; nó chưa nhận diện từng Tatari đã tri�
 hình.
 
 ```python
-from gametool.campaign_formations import get_campaign_deployment_groups
-from gametool.desktop import resource_root
+from gametool.features.campaign.formations import get_campaign_deployment_groups
+from gametool.desktop.session import resource_root
 
 groups = get_campaign_deployment_groups("35-35", resource_root() / "assets")
 for group in groups:
@@ -131,7 +146,7 @@ for group in groups:
 `manifest.json`. Runtime có thể tra cứu bằng `TatariCatalog`:
 
 ```python
-from gametool.desktop import resource_root
+from gametool.desktop.session import resource_root
 from gametool.tatari_assets import TatariCatalog
 
 catalog = TatariCatalog(resource_root() / "assets")

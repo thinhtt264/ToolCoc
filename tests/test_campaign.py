@@ -31,7 +31,6 @@ from gametool.features.campaign.formations import (
     BundledFormationProvider,
     CampaignFormation,
     CampaignFormationResolver,
-    CritterFormationsProvider,
     FormationLookup,
     get_campaign_deployment_groups,
     resolve_campaign_positions,
@@ -258,7 +257,7 @@ def test_campaign_stage_and_recommendation_for_reference_screen():
     formation = catalog.get(35, 35)
     assert formation is not None
     assert formation.level == "Lv.768"
-    assert catalog.get(35, 39) is formation
+    assert catalog.get(35, 39).board == formation.board
     boss = catalog.get(35, 40)
     assert boss is not None
     assert sum(unit is not None for row in boss.board for unit in row) == 15
@@ -399,6 +398,35 @@ def test_campaign_stage_reader_decodes_49_18_title_from_ldplayer():
     assert reader.read(image) == (49, 18)
 
 
+@pytest.mark.parametrize("case", ["clear", "ambiguous", "third_digit", "low_score"])
+def test_campaign_stage_reader_checks_shape_when_nine_outscores_zero(case):
+    root = Path(__file__).resolve().parents[1]
+    title = cv2.imread(str(root / "tests/fixtures/campaign_stage_40-75_title.png"))
+    reader = CampaignStageReader(root / "assets")
+    glyph = title[11:26, 44:54]
+    if case == "ambiguous":
+        # An intermediate loop height cannot distinguish these digits reliably.
+        glyph[10:13, 2:8] = 255
+    binary = cv2.inRange(glyph, (190, 190, 190), (255, 255, 255))
+    normalized = cv2.resize(binary, (16, 24), interpolation=cv2.INTER_NEAREST)
+    # Force a narrow lead for 9 on the real 0, independent of the template set.
+    leader = normalized.copy()
+    if case == "low_score":
+        # Isolate the score floor from other competing digit templates.
+        reader.digits = {d: reader.digits[d] for d in "40759"}
+        leader.flat[:94] ^= 255  # 290/384 matches, just above the minimum.
+    reader.digits["9"] = [leader]
+    near = leader.copy()
+    near.flat[-4:] ^= 255
+    reader.digits["0"] = [near]
+    if case == "third_digit":
+        third = near.copy()
+        third.flat[-8:-4] ^= 255
+        reader.digits["3"] = [third]
+    result = reader._decode_digits(title, 5, 0.75, 0.045, 190)
+    assert result == ((40, 75) if case == "clear" else None)
+
+
 def test_campaign_stage_reader_distinguishes_nine_from_zero_at_49_50():
     root = Path(__file__).resolve().parents[1]
     image = cv2.imread(str(root / "tests/fixtures/campaign_stage_49-50.jpg"))
@@ -514,122 +542,14 @@ def test_campaign_board_grid_keeps_compact_layout_when_effects_hide_badges():
     assert campaign_board_grid(filled).center(5, 5) == Point(360, 496)
 
 
-def test_formation_resolver_uses_bundle_before_live_source():
+@pytest.mark.parametrize("stage", ["35-61", "35-63", "36-7"])
+def test_campaign_uses_only_internal_formations(stage):
     assets = Path(__file__).resolve().parents[1] / "assets"
-
-    def unexpected_fetch(chapter: int) -> str:
-        raise AssertionError(f"Unexpected network lookup for chapter {chapter}")
-
-    lookup = CampaignFormationResolver(
-        BundledFormationProvider(assets),
-        CritterFormationsProvider(assets, fetch_page=unexpected_fetch),
-    ).resolve(35, 35)
-
+    lookup = resolve_campaign_positions(stage, assets)
     assert lookup.formation is not None
     assert lookup.provider == "BundledFormationProvider"
-    assert lookup.errors == ()
-
-
-@pytest.mark.parametrize(
-    ("chapter", "stage", "stages"),
-    [(35, 61, (60, 61, 62, 63, 64)), (35, 63, (60, 61, 62, 63, 64)), (36, 7, (5, 6, 7))],
-)
-def test_unbundled_campaign_stages_use_live_formation_source(
-    chapter: int, stage: int, stages: tuple[int, ...]
-):
-    assets = Path(__file__).resolve().parents[1] / "assets"
-    cells = ['<div class="cell"></div>' for _ in range(25)]
-    cells[5] = '<div class="cell occupied"><img src="/sprites/blitzmane.png"></div>'
-    cells[24] = '<div class="cell occupied"><img src="/sprites/silversear.png"></div>'
-    html = (
-        f'<article class="stage" id="stage-{chapter}-{stages[0]}" data-chapter="{chapter}" '
-        f'data-stages="{",".join(map(str, stages))}"><h2><span class="level">Lv.768</span></h2>'
-        '<div class="board">' + "".join(cells) + "</div></article>"
-    )
-    lookup = CampaignFormationResolver(
-        BundledFormationProvider(assets),
-        CritterFormationsProvider(assets, fetch_page=lambda chapter: html),
-    ).resolve(chapter, stage)
-
-    assert lookup.provider == "CritterFormationsProvider"
-    assert lookup.formation is not None
-    assert lookup.formation.chapter == chapter
-    assert lookup.formation.stages == stages
-    assert lookup.formation.board[1][0].name == "Blitzmane"
-    assert lookup.formation.board[4][4].name == "Silversear"
-
-
-def test_live_formations_reuse_chapter_page_across_stages():
-    assets = Path(__file__).resolve().parents[1] / "assets"
-
-    def article(stage: int, name: str) -> str:
-        cells = ['<div class="cell"></div>' for _ in range(25)]
-        cells[5] = f'<div class="cell"><img src="/sprites/{name}.png"></div>'
-        return (
-            f'<article class="stage" id="stage-37-{stage}" data-chapter="37" '
-            f'data-stages="{stage}"><span class="level">Lv.799</span>'
-            '<div class="board">' + "".join(cells) + "</div></article>"
-        )
-
-    calls = []
-
-    def fetch(chapter: int) -> str:
-        calls.append(chapter)
-        if len(calls) > 1:
-            raise TimeoutError("The read operation timed out")
-        return article(75, "blitzmane") + article(80, "serrabloom")
-
-    provider = CritterFormationsProvider(assets, fetch_page=fetch)
-    first = provider.get(37, 75)
-    next_stage = provider.get(37, 80)
-
-    assert first is not None and first.board[1][0].name == "Blitzmane"
-    assert next_stage is not None and next_stage.board[1][0].name == "Serrabloom"
-    assert calls == [37]
-
-
-def test_live_formations_retry_first_page_timeout():
-    assets = Path(__file__).resolve().parents[1] / "assets"
-    cells = ['<div class="cell"></div>' for _ in range(25)]
-    cells[5] = '<div class="cell"><img src="/sprites/serrabloom.png"></div>'
-    html = (
-        '<article class="stage" id="stage-37-80" data-chapter="37" data-stages="80">'
-        '<span class="level">Lv.799</span><div class="board">'
-        + "".join(cells)
-        + "</div></article>"
-    )
-    calls = []
-
-    def fetch(chapter: int) -> str:
-        calls.append(chapter)
-        if len(calls) == 1:
-            raise TimeoutError("The read operation timed out")
-        return html
-
-    formation = CritterFormationsProvider(assets, fetch_page=fetch).get(37, 80)
-
-    assert formation is not None and formation.board[1][0].name == "Serrabloom"
-    assert calls == [37, 37]
-
-
-def test_live_formations_resolve_glitter_sprite_to_base_tatari():
-    assets = Path(__file__).resolve().parents[1] / "assets"
-    cells = ['<div class="cell"></div>' for _ in range(25)]
-    cells[1] = '<div class="cell"><img src="/sprites/serrabloom-glitter.png"></div>'
-    cells[2] = '<div class="cell"><img src="/sprites/voltmare-glitter.png"></div>'
-    html = (
-        '<article class="stage" id="stage-41-11" data-chapter="41" '
-        'data-stages="11,12,13,14"><span class="level">Lv.845</span>'
-        '<div class="board">' + "".join(cells) + "</div></article>"
-    )
-
-    formation = CritterFormationsProvider(assets, fetch_page=lambda chapter: html).get(41, 14)
-
-    assert formation is not None
-    assert formation.board[0][1] is not None
-    assert formation.board[0][1].name == "Serrabloom"
-    assert formation.board[0][2] is not None
-    assert formation.board[0][2].name == "Voltmare"
+    assert not lookup.formation.source_url
+    assert not lookup.errors
 
 
 def test_campaign_positions_api_returns_1_based_row_and_column():
@@ -697,9 +617,9 @@ def test_campaign_runtime_preloads_and_reuses_local_catalog():
     runtime = cache.get()
     assert cache.get() is runtime
     assert runtime.bundled.tatari is runtime.catalog
-    assert runtime.bundled._by_stage is not None
+    assert runtime.bundled._data is not None
     assert runtime.board.templates
-    assert runtime.formation("35-35").formation is runtime.bundled.get(35, 35)
+    assert runtime.formation("35-35").formation == runtime.bundled.get(35, 35)
 
 
 def test_campaign_deployment_reuses_recall_scan_and_identifies_one_new_slot():
@@ -1823,30 +1743,13 @@ def test_campaign_positions_api_rejects_invalid_stage_codes(stage_code: str):
 
 def test_formation_resolver_falls_back_after_source_failure():
     assets = Path(__file__).resolve().parents[1] / "assets"
-    cells = ['<div class="cell"></div>' for _ in range(25)]
-    cells[10] = '<div class="cell occupied"><img src="/sprites/serrabloom.png"></div>'
-    cells[24] = '<div class="cell occupied"><img src="/sprites/azurion.png"></div>'
-    html = (
-        '<article class="stage" id="stage-35-35" data-chapter="35" data-stages="35,36">'
-        '<h2><span class="level">Lv.768</span></h2><div class="board">'
-        + "".join(cells)
-        + "</div></article>"
-    )
-
     class FailedProvider:
-        def get(self, chapter: int, stage: int):
+        def get(self, chapter: int, stage: int, variant: int = 0):
             raise OSError("Offline snapshot unavailable")
 
-    lookup = CampaignFormationResolver(
-        FailedProvider(), CritterFormationsProvider(assets, fetch_page=lambda chapter: html)
-    ).resolve(35, 35)
-
-    assert lookup.provider == "CritterFormationsProvider"
+    lookup = CampaignFormationResolver(FailedProvider(), BundledFormationProvider(assets)).resolve(35, 35)
+    assert lookup.provider == "BundledFormationProvider"
     assert lookup.errors == ("FailedProvider: Offline snapshot unavailable",)
     assert lookup.formation is not None
-    assert lookup.formation.stages == (35, 36)
-    assert lookup.formation.source_url.endswith("#stage-35-35")
-    assert lookup.formation.board[2][0] is not None
     assert lookup.formation.board[2][0].name == "Serrabloom"
-    assert lookup.formation.board[4][4] is not None
     assert lookup.formation.board[4][4].name == "Azurion"

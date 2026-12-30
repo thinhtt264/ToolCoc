@@ -8,26 +8,23 @@ from gametool.features.campaign.retry import CampaignLossTracker, retry_if_defea
 from gametool.features.campaign.vision import CampaignHomeDetector, CampaignStageReader
 
 
-def test_campaign_loss_tracker_counts_same_formation_across_stages_and_resets_on_change(tmp_path):
-    path = tmp_path / "losses.json"
-    tracker = CampaignLossTracker(path, "emulator-5554")
-    original = ((3, 2, "rockwu"), (4, 4, "cheerspring"))
-    changed = ((3, 3, "rockwu"), (4, 4, "cheerspring"))
-
-    tracker.remember_deployed(original)
-    assert tracker.record() == 1
-    tracker.remember_deployed(original)
-    assert tracker.record() == 2
-    resumed = CampaignLossTracker(path, "emulator-5554")
-    assert resumed.deployed_signature() == original
-    assert resumed.record() == 3
-    assert tracker.record() == 3
-    assert CampaignLossTracker(path, "another-avd").count() == 0
-
-    tracker.remember_deployed(changed)
-    assert resumed.deployed_signature() == changed
-    assert resumed.count() == 0
-    assert resumed.record() == 1
+def test_campaign_loss_tracker_is_per_run_and_stage_and_consumes_each_battle_once():
+    tracker = CampaignLossTracker("one")
+    original = ((3, 2, "rockwu"),)
+    changed = ((3, 3, "rockwu"),)
+    tracker.enter("64-67")
+    for expected in range(1, 4):
+        tracker.started(original)
+        assert tracker.defeated("64-67") == expected
+        assert tracker.defeated("64-67") is None
+    assert tracker.count(original) == 3
+    assert tracker.count(changed) == 0
+    assert CampaignLossTracker("one").count(original) == 0
+    tracker.started(changed)
+    assert tracker.defeated("64-68") is None
+    tracker.enter("64-68")
+    assert tracker.count(original) == 0
+    assert tracker.count(changed) == 0
 
 
 def test_campaign_retry_discovers_stage_after_click(tmp_path, monkeypatch):

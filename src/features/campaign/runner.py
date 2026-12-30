@@ -37,6 +37,7 @@ from gametool.features.campaign.card_cache import CampaignCardCache, campaign_ca
 from gametool.features.campaign.deployment.arrange import start_auto_battle
 from gametool.features.campaign.deployment.direct import (
     DirectDeploymentError,
+    MissingTatariError,
     deploy_formation_direct,
     formation_signature,
     should_rebuild_formation,
@@ -60,11 +61,13 @@ def run_campaign(
     output: Path | None = None,
     retry_after_error: bool = True,
     _metrics: CampaignMetrics | None = None,
+    _tracker: CampaignLossTracker | None = None,
 ) -> None:
     output = output or data_root() / "campaign/output"
     metrics = _metrics or CampaignMetrics(output)
     token = active_metrics.set(metrics)
     runtime = None
+    loss_tracker = _tracker
     last_frame = None
     frame_log: CampaignFrameLog | None = None
 
@@ -79,10 +82,7 @@ def run_campaign(
         emit({"event": "device", "title": title, "serial": serial})
         adb = AdbClient(str(adb_path), serial)
         density = adb.display_density()
-        mode = editor.capture_mode if editor else "auto"
-        fast_capture = sys.platform == "win32" and device is None and mode != "adb"
-        if mode == "wgc" and not fast_capture:
-            raise DisplayConfigurationError("WGC cần cửa sổ LDPlayer trên Windows")
+        fast_capture = sys.platform == "win32" and device is None
         source: AdbFrameSource | WgcSource
         controller: InputController
         fallback_source: AdbFrameSource | None = None
@@ -91,16 +91,10 @@ def run_campaign(
             window = select_ldplayer_window(find_ldplayer_windows())
             viewport = locate_viewport(root_hwnd=window.hwnd)
             window_input = PostMessageInput(viewport, delay_s=0.01)
-            if mode == "wgc":
-                source = WgcSource(viewport, locator=PinnedViewport(viewport))
-                controller = window_input
-            else:
-                fallback_source = AdbFrameSource(adb)
-                fallback_input = AdbInput(adb, fallback_source)
-                source = WgcSource(
-                    viewport, locator=PinnedViewport(viewport), fallback=fallback_source
-                )
-                controller = WindowOrAdbInput(source, window_input, fallback_input)
+            fallback_source = AdbFrameSource(adb)
+            fallback_input = AdbInput(adb, fallback_source)
+            source = WgcSource(viewport, locator=PinnedViewport(viewport), fallback=fallback_source)
+            controller = WindowOrAdbInput(source, window_input, fallback_input)
         else:
             source = AdbFrameSource(adb)
             controller = AdbInput(adb, source)
@@ -120,10 +114,11 @@ def run_campaign(
             if hasattr(card_cache, "persistent"):
                 card_cache.persistent = False
                 card_cache.samples.clear()
-        measure("session", mode=mode, build=build)
+        measure("session", mode="auto", build=build)
         detector = runtime.home
         stage_reader = runtime.stage
-        loss_tracker = CampaignLossTracker(output / "losses.json", serial)
+        if loss_tracker is None or loss_tracker.serial != serial:
+            loss_tracker = CampaignLossTracker(serial)
         source.start()
         try:
             capture_deadline = time.monotonic() + 10
@@ -145,11 +140,9 @@ def run_campaign(
             battle_stage: str | None = None
             last_started_stage: str | None = None
             deployed_signature: tuple[tuple[int, int, str], ...] | None = None
-            existing_lineup_stage: str | None = None
-            existing_lineup_losses = 0
             after_defeat = False
             boss_pending = False
-            pending_defeat = False
+            pending_losses: int | None = None
             while not control.stop_event.is_set():
                 frame = capture.latest()
                 if frame is None:
@@ -343,11 +336,7 @@ def run_campaign(
                                     "event": "campaign_retry",
                                     "stage": None,
                                     "last_known_stage": battle_stage,
-                                    "losses": (
-                                        existing_lineup_losses
-                                        if existing_lineup_stage is not None
-                                        else loss_tracker.count()
-                                    ),
+                                    "losses": loss_tracker.count(loss_tracker.last),
                                     "reason": retry.reason,
                                     "frame": str(screenshot),
                                     "diagnosis": str(diagnosis),
@@ -356,9 +345,7 @@ def run_campaign(
                             return
                         battle_stage = retry.stage
                         after_defeat = True
-                        pending_defeat = True
-                        if existing_lineup_stage is None:
-                            deployed_signature = loss_tracker.deployed_signature()
+                        pending_losses = loss_tracker.defeated(retry.stage)
                         transition_deadline = time.monotonic() + 60
                         continue
                     continue_point = runtime.continue_button.detect(frame.image)
@@ -543,16 +530,45 @@ def run_campaign(
                     metrics.stage = code
                     metrics.turn += 1
                     loading = time.perf_counter()
-                    lookup = runtime.formation(code)
-                    measure("formation", loading, found=lookup.formation is not None)
-                    formation = lookup.formation
                     if editor is None:
                         editor = CampaignFormationSelection()
-                    editor.load(code, lookup)
+                    if code != loss_tracker.stage:
+                        pending_losses = None
+                    loss_tracker.enter(code)
+                    previous_variant = loss_tracker.variant
+                    while True:
+                        variant = loss_tracker.variant
+                        lookup = runtime.formation(code, variant) if variant else runtime.formation(code)
+                        editor.load(code, lookup)
+                        active = editor.active_lookup()
+                        selected = formation_signature(active) if active.formation else None
+                        if lookup.errors or loss_tracker.count(selected) < 3:
+                            break
+                        if editor.manual_enabled or variant + 1 >= lookup.variants:
+                            emit({
+                                "event": "campaign_retry", "stage": code, "losses": 3,
+                                "reason": "loss_limit",
+                                "variants": 1 if editor.manual_enabled else lookup.variants,
+                            })
+                            return
+                        loss_tracker.variant += 1
+                    if pending_losses is not None:
+                        reason = "retry"
+                        if previous_variant != variant:
+                            reason = "rotate"
+                        elif loss_tracker.last != selected:
+                            reason = "formation_changed"
+                        emit({
+                            "event": "campaign_retry", "stage": code, "losses": pending_losses,
+                            "reason": reason, "variant": variant + 1, "variants": lookup.variants,
+                        })
+                        pending_losses = None
+                    measure("formation", loading, found=lookup.formation is not None)
+                    formation = lookup.formation
                     if formation is None and (
                         editor.manual_enabled
                         or lookup.errors
-                        or (last_started_stage == code and not pending_defeat)
+                        or (last_started_stage == code and not after_defeat)
                         or runtime.count.read(frame.image) != 15
                     ):
                         diagnosis = runtime.save_diagnosis(output, frame.image, "formation_missing")
@@ -573,6 +589,8 @@ def run_campaign(
                                 "chapter": chapter,
                                 "stage": stage,
                                 "level": formation.level,
+                                "variant": variant + 1,
+                                "variants": lookup.variants,
                                 "source_url": formation.source_url,
                                 "provider": lookup.provider,
                                 "errors": lookup.errors,
@@ -583,9 +601,10 @@ def run_campaign(
                             }
                         )
                     if editor.manual_enabled:
-                        emit({"event": "campaign_manual_ready", "stage": code})
                         if resume is None:
                             resume = threading.Event()
+                        resume.clear()
+                        emit({"event": "campaign_manual_ready", "stage": code})
                         while not control.stop_event.is_set():
                             if resume.wait(0.1):
                                 break
@@ -593,7 +612,7 @@ def run_campaign(
                             emit({"event": "stopped"})
                             return
                     if frame.timestamp:
-                        # The online lookup and manual editing can outlive the source frame.
+                        # Manual editing can outlive the source frame.
                         latest = capture.latest()
                         if (
                             latest is None
@@ -605,51 +624,13 @@ def run_campaign(
                         frame = latest
                     lookup = editor.active_lookup()
                     signature = formation_signature(lookup) if formation is not None else None
-                    if existing_lineup_stage != code:
-                        existing_lineup_losses = 0
-                    if pending_defeat:
-                        formation_changed = signature is not None and (
-                            existing_lineup_stage is not None
-                            or (deployed_signature is not None and deployed_signature != signature)
-                        )
-                        if signature is None:
-                            existing_lineup_losses += 1
-                            losses = existing_lineup_losses
-                        else:
-                            losses = 0 if formation_changed else loss_tracker.record()
-                        reason = (
-                            "formation_changed"
-                            if formation_changed
-                            else "loss_limit"
-                            if losses >= 3
-                            else "retry"
-                        )
-                        emit(
-                            {
-                                "event": "campaign_retry",
-                                "stage": code,
-                                "losses": losses,
-                                "reason": reason,
-                            }
-                        )
-                        pending_defeat = False
-                        if reason == "loss_limit":
-                            return
-                    elif (
-                        signature is not None
-                        and loss_tracker.deployed_signature() == signature
-                        and loss_tracker.count() >= 3
-                    ):
-                        emit(
-                            {
-                                "event": "campaign_retry",
-                                "stage": code,
-                                "losses": 3,
-                                "reason": "loss_limit",
-                            }
-                        )
+                    if loss_tracker.count(signature) >= 3:
+                        # Manual edits may select a previously exhausted team.
+                        emit({
+                            "event": "campaign_retry", "stage": code,
+                            "losses": 3, "reason": "loss_limit",
+                        })
                         return
-                    existing_lineup_stage = code if signature is None else None
                     if signature is None:
                         deployed_signature = None
                         emit({"event": "campaign_existing_lineup", "stage": code})
@@ -715,7 +696,6 @@ def run_campaign(
                         frame = deployment.frame
                         last_frame = frame
                         deployed_signature = signature
-                        loss_tracker.remember_deployed(signature)
                         screenshot = output / "deployment_after.png"
                         output.mkdir(parents=True, exist_ok=True)
                         if not cv2.imwrite(str(screenshot), frame.image):
@@ -765,6 +745,8 @@ def run_campaign(
                         runtime.home.deployment_bar_visible,
                     )
                     measure("battle_start", starting, started_battle=battle.started)
+                    if battle.started:
+                        loss_tracker.started(deployed_signature)
                     last_frame = battle.frame
                     battle_frame = output / "battle_after.png"
                     output.mkdir(parents=True, exist_ok=True)
@@ -825,7 +807,20 @@ def run_campaign(
                 diagnosis = runtime.save_diagnosis(output, last_frame.image, str(error))
             except OSError:
                 pass
-        if retry_after_error and not control.stop_event.is_set():
+        if isinstance(error, MissingTatariError):
+            metrics.outcome = "error"
+            team = "Đội tùy chỉnh" if editor and editor.manual_enabled else (
+                f"Đội {variant + 1}/{lookup.variants}"
+            )
+            emit({
+                "event": "campaign_missing_tatari",
+                "stage": code,
+                "reason": error.describe(code, team),
+                "drag_diagnostics": error.diagnostics,
+                **({"diagnosis": str(diagnosis)} if diagnosis else {}),
+                **({"frame_log": str(saved_frame_log)} if saved_frame_log else {}),
+            }, error)
+        elif retry_after_error and not control.stop_event.is_set():
             emit(
                 {
                     "event": "campaign_worker_retry",
@@ -852,6 +847,7 @@ def run_campaign(
                 output=output,
                 retry_after_error=False,
                 _metrics=metrics,
+                _tracker=loss_tracker,
             )
         else:
             metrics.outcome = "error"

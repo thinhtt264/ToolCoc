@@ -20,15 +20,15 @@ from gametool.updater.startup import run_startup_gate
 
 
 def _show_loss_limit_dialog(stage: str | None) -> None:
+    _show_alert(f"Ải {stage or 'hiện tại'} đã thua 3 lần. Tool đã dừng.")
+
+
+def _show_alert(message: str) -> None:
     try:
         root = tk.Tk()
         root.withdraw()
         try:
-            messagebox.showerror(
-                "Chiến dịch đã dừng",
-                f"Ải {stage or 'hiện tại'} đã thua 3 lần. Tool đã dừng.",
-                parent=root,
-            )
+            messagebox.showerror("Chiến dịch đã dừng", message, parent=root)
         finally:
             root.destroy()
     except tk.TclError:
@@ -62,6 +62,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     deadline = time.monotonic() + args.timeout if args.timeout is not None else None
     result = 1
     loss_limit_stage: str | None = None
+    alert = None
     try:
         while deadline is None or time.monotonic() < deadline:
             try:
@@ -76,7 +77,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     break
                 continue
             if event["event"] == "campaign_retry" and event["reason"] == "loss_limit":
-                loss_limit_stage = cast(str | None, event["stage"])
+                total = event.get("variants")
+                if isinstance(total, int) and total > 1:
+                    alert = f"Ải {event['stage']} · Cả {total} đội đều đã thua 3 lần."
+                else:
+                    loss_limit_stage = cast(str | None, event["stage"])
+                break
+            if event["event"] == "campaign_missing_tatari":
+                alert = str(event["reason"])
                 break
             if event["event"] in (
                 "error",
@@ -92,7 +100,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         control.stop_event.set()
         thread.join(timeout=5)
-    if loss_limit_stage is not None:
+    if alert:
+        _show_alert(alert)
+    elif loss_limit_stage is not None:
         _show_loss_limit_dialog(loss_limit_stage)
     return result
 

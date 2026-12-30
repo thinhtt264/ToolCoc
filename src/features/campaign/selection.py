@@ -14,7 +14,6 @@ class CampaignFormationSelection:
         self._lock = Lock()
         self._manual_enabled = False
         self.keep_winning = False
-        self.capture_mode = "auto"
         self._stage: str | None = None
         self._recommended: FormationLookup | None = None
         self._board: CampaignMatrix | None = None

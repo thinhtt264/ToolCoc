@@ -23,6 +23,11 @@ def runtime():
     return CampaignRuntime(Path(__file__).resolve().parents[1] / "assets")
 
 
+def test_campaign_stage_39_30_distinguishes_nine_from_zero(runtime):
+    image = cv2.imread(str(Path(__file__).parent / "fixtures/campaign_39-30_stage_unknown.png"))
+    assert runtime.stage.read(image) == (39, 30)
+
+
 def test_campaign_10_70_recognizes_cobbledon_in_second_rock_card(runtime):
     from gametool.features.campaign.deployment.deploy import _identify_roster_card, _visible_cards
 

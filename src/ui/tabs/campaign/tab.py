@@ -37,15 +37,6 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         text="Giữ đội thắng đến khi thua hoặc gặp trùm",
         variable=self.campaign_keep_winning,
     ).pack(side="left", padx=8)
-    self.campaign_capture_mode = tk.StringVar(value="Auto")
-    ttk.Label(campaign_options, text="Chụp ảnh").pack(side="left", padx=4)
-    ttk.Combobox(
-        campaign_options,
-        textvariable=self.campaign_capture_mode,
-        values=("Auto", "WGC", "ADB"),
-        width=6,
-        state="readonly",
-    ).pack(side="left")
     self.campaign_status_var = tk.StringVar(value="Sẵn sàng. Mở trang chủ Chiến dịch.")
     ttk.Label(campaign_tab, textvariable=self.campaign_status_var, style="Status.TLabel").pack(
         fill="x", pady=(12, 8)
@@ -157,13 +148,16 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
         case "campaign_formation":
             code = f"{event['chapter']}-{event['stage']}"
             self.campaign_status_var.set(f"Đã nạp đội hình đề xuất cho màn {code}")
-            self.campaign_stage_var.set(f"Màn {code} · {event['level']}")
+            label = f"Màn {code} · Đội {event.get('variant', 1)}/{event.get('variants', 1)}"
+            if event["level"]:
+                label += f" · {event['level']}"
+            self.campaign_stage_var.set(label)
             self._campaign_source_url = event["source_url"]
             self.campaign_source_var.set(
                 f"Nguồn: {event['source_url']}" if event["source_url"] else ""
             )
             self._render_campaign_board()
-            self.append_log("Đội hình", f"Màn {code} · {event['level']}", module="campaign")
+            self.append_log("Đội hình", label, module="campaign")
             for error in event["errors"]:
                 self.append_log("Nguồn lỗi", error, module="campaign")
         case "campaign_manual_ready":
@@ -176,6 +170,12 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
         case "campaign_deploy_progress":
             self.campaign_status_var.set(event["message"])
             self.append_log("Triển khai", event["message"], module="campaign")
+        case "campaign_missing_tatari":
+            self.campaign_status_var.set(f"Dừng ải {event['stage']} · thiếu Tatari")
+            self.append_log("Thiếu Tatari", event["reason"], module="campaign")
+            messagebox.showerror(
+                "Không đủ Tatari để triển khai đội hình", event["reason"], parent=self.root
+            )
         case "campaign_worker_retry":
             self.campaign_status_var.set("Gặp lỗi; đang thử lại một lần")
             self.append_log("Thử lại", event["reason"], module="campaign")
@@ -231,10 +231,18 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 self.campaign_status_var.set(
                     f"Ải {event['stage']} thua {event['losses']}/3 · đang thử lại"
                 )
+            elif event["reason"] == "rotate":
+                self.campaign_status_var.set(
+                    f"Ải {event['stage']} · chuyển sang đội {event['variant']}/{event['variants']}"
+                )
             elif event["reason"] == "formation_changed":
                 self.campaign_status_var.set(
                     f"Ải {event['stage']} dùng đội hình mới · đang sắp xếp lại"
                 )
+            elif event["reason"] == "loss_limit" and event.get("variants", 0) > 1:
+                summary = f"Ải {event['stage']} · Cả {event['variants']} đội đều đã thua 3 lần."
+                self.campaign_status_var.set(summary)
+                messagebox.showerror("Chiến dịch đã dừng", summary, parent=self.root)
             elif event["reason"] == "loss_limit":
                 self.campaign_status_var.set(f"Dừng ải {event['stage']} · đã thua 3 lần")
                 messagebox.showerror(

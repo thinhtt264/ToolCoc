@@ -2,10 +2,9 @@
 
 ## Monitor trên Windows
 
-Chọn cách chụp trong tab **Chiến dịch** trước khi bấm **Start**. LDPlayer vẫn cần 1080 × 1920 và 480 DPI.
+Trong tab **Chiến dịch**, bấm **Start** để chạy. LDPlayer vẫn cần 1080 × 1920 và 480 DPI.
 
-- **Auto** ưu tiên WGC. Nếu cửa sổ thay đổi, ảnh cũ, trống hoặc quá hạn chờ, tool thử ADB. Thời gian chờ WGC điều chỉnh theo độ trễ ADB và số lần mất ảnh liên tiếp. Mỗi lượt vẫn thử lại WGC.
-- **WGC** chỉ chụp cửa sổ LDPlayer trên Windows. **ADB** chụp và gửi thao tác qua ADB. Kết nối ADB vẫn dùng để kiểm tra thiết bị, phiên bản và tín hiệu chuyển cảnh trong cả ba chế độ.
+- Tool tự ưu tiên WGC trên cửa sổ LDPlayer của Windows. Nếu cửa sổ thay đổi, ảnh cũ, trống hoặc quá hạn chờ, tool thử ADB. Thời gian chờ WGC điều chỉnh theo độ trễ ADB và số lần mất ảnh liên tiếp. Mỗi lượt vẫn thử lại WGC. Kết nối ADB vẫn dùng để kiểm tra thiết bị, phiên bản và tín hiệu chuyển cảnh.
 - Mặc định tool bám theo family và ô của đội đề xuất. Tùy chọn **Giữ đội thắng đến khi thua hoặc gặp trùm** chỉ áp dụng cho hai ải liên tiếp cùng chương, có đội đã đặt trong phiên, đủ 15 quân và không chỉnh thủ công. Tool nhận biết trùm qua bước bấm nút Trùm trên bản đồ. Đề xuất của ải mới vẫn được tải và hiển thị.
 
 **Monitor chỉ ghi khi phiên kết thúc.** Trong lúc chạy, tool giữ các dòng JSON gần nhất trong RAM, tối đa 4 MiB dữ liệu đã mã hóa. Sau khi nhấn **Stop**, chờ phiên kết thúc rồi kiểm tra thời gian cập nhật của file. GUI không hiển thị thông báo ghi log hiệu năng. Phiên kết thúc bình thường, dừng sớm, lỗi và thử lại đều có log. Một lần tự thử lại dùng cùng mã phiên, chỉ lưu khi lượt cuối kết thúc. Khi đóng cửa sổ, worker Chiến dịch được phép hoàn tất việc dừng và ghi log. Buộc tắt tiến trình hoặc mất điện trước khi ghi sẽ mất dữ liệu đang giữ trong RAM.
@@ -37,7 +36,7 @@ Dùng `--run` với mã phiên nếu cần lọc riêng. `--by-turn` nhóm theo 
 | `retry`, `wrong_family`, `wrong_slot`, `unverified_slot` | Xem theo lượt và đối chiếu `confirmation.redirected` để nhận biết ca được chuyển về ô hợp lệ. |
 | `deployment`, `battle_start`, `keep_winning` | Tổng thời gian xếp đội, thời gian mở trận và lượt dùng lại đội thắng. Tách lượt xếp không thành công khi so sánh. |
 
-Không cộng các pha lồng nhau. Ví dụ `confirmation` đã bao gồm `count_wait`. `deployment` đã gồm nhận diện, kéo và xác nhận. Để so máy yếu, giữ cùng phiên bản game, cấu hình, đội ban đầu và ải. Chạy nhiều lượt cho từng chế độ chụp, tách lần đầu học thẻ và các lần sau. Ghi số lần xếp lại, trận thua, sai family, sai ô và tổng số ải qua được cùng với P50/P95. Không suy rộng P95 từ vài lượt.
+Không cộng các pha lồng nhau. Ví dụ `confirmation` đã bao gồm `count_wait`. `deployment` đã gồm nhận diện, kéo và xác nhận. Để so máy yếu, giữ cùng phiên bản game, cấu hình, đội ban đầu và ải. Chạy nhiều lượt, nhóm kết quả theo nguồn ảnh thực tế trong `capture.backend` và tách lần đầu học thẻ khỏi các lần sau. Ghi số lần xếp lại, trận thua, sai family, sai ô và tổng số ải qua được cùng với P50/P95. Không suy rộng P95 từ vài lượt.
 
 ## Nhận diện và thao tác
 
