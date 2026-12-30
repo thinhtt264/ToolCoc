@@ -45,6 +45,9 @@ class ClickGate:
     def wait_time(self) -> float:
         return max(0.0, self.next_at - self.clock.now())
 
+    def defer(self, delay_s: float) -> None:
+        self.next_at = max(self.next_at, self.clock.now() + delay_s)
+
     def commit(self) -> None:
         self.next_at = self.clock.now() + self.min_interval_s + random.uniform(*self.jitter)
 
@@ -195,7 +198,10 @@ class Runner:
         if self.waiting_screen is not None:
             if name != self.waiting_screen:
                 self.waiting_screen, self.retry_count = None, 0
-            elif now - self.wait_since < self.change_timeout_s:
+            elif (
+                now - self.wait_since < screen.get("retry_interval_s", self.change_timeout_s)
+                or not self.input.gate.ready()
+            ):
                 return
             elif self.retry_count >= self.max_retries:
                 self._pause(f"{name} did not change after {self.max_retries} retries", frame)
@@ -292,12 +298,17 @@ class Runner:
             matches.append(match)
         return matches
 
-    def _act(self, action: dict[str, Any], match: Match, frame: Frame) -> bool:
-        now = self.clock.now()
+    def _within_click_limit(self, now: float, frame: Frame) -> bool:
         while self.click_times and now - self.click_times[0] >= 60:
             self.click_times.popleft()
         if len(self.click_times) >= self.max_clicks_per_minute:
             self._pause("max clicks per minute", frame)
+            return False
+        return True
+
+    def _act(self, action: dict[str, Any], match: Match, frame: Frame) -> bool:
+        now = self.clock.now()
+        if not self._within_click_limit(now, frame):
             return False
         kind = action["type"]
         if kind in ("click", "replace_text"):

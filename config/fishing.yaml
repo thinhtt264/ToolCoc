@@ -6,6 +6,7 @@ safety:
   unknown_screen_timeout_s: 120
 screens:
   init:
+    retry_interval_s: 0.5
     detect:
       fishing_button: cast
       template: fishing/txui_fish_btn01.png

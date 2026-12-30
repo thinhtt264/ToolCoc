@@ -204,12 +204,15 @@ của vùng vàng; nếu ảnh đến chậm hơn 250 ms và sai số dự đoá
 rồi hẹn click ngay từ trước khi mốc đi vào vùng, bất kể vùng vàng rộng hay hẹp. Vùng vàng có thể dài ngắn và nằm ở bất kỳ vị trí
 nào trên thanh. Tool tiếp tục căn các lượt sau, chỉ bấm một lần cho mỗi lần mốc đi vào
 vùng vàng. Thanh progress có thể không xuất hiện trong một lượt. Khi bảng kết quả hiện,
-tool bấm nút xanh **Nhận Ngay** trên màn Phần Thưởng nếu có; với màn kết quả không có
-nút đó, tool bấm vào vùng tối để đóng. Lượt kết thúc khi về trang chủ.
+tool bấm nút xanh **Nhận Ngay** nếu có. Với bảng kết quả không có nút đó, tool bấm
+vào khoảng trống bên trái dấu X và thử lại sau mỗi 150 ms nếu khung hình mới vẫn
+hiện bảng và dấu X. Tool bỏ qua điểm bấm nếu phát hiện vật cản ở đó trên màn hình
+thả câu hoặc trên lớp phủ. Lượt kết thúc khi về trang chủ.
 Nếu thanh progress biến mất mà chưa về trang chủ, tool chờ thêm 10 giây trước khi kết thúc.
-Tab Câu Cá chạy liên tục. Tool bấm ngay khi nhận diện được bước tiếp theo, kể cả khi
-vừa đóng kết quả lượt trước. Khi về trang chủ, tool kiểm tra số mồi và hệ số trên
-hai khung hình trước khi thả tiếp. Bấm **Stop** để dừng hoặc nhập ngưỡng **Dừng khi còn**.
+Tab Câu Cá chạy liên tục. Sau khi đóng bảng kết quả hoặc nhận thưởng, tool chờ 250 ms
+từ lúc nhận diện lại trang chủ trước khi thả câu. Tool kiểm tra số mồi và hệ số trên
+hai khung hình trước khi thả. Nếu nút thả câu vẫn hoạt động sau 500 ms, tool thử lại
+tối đa 3 lần. Bấm **Stop** để dừng hoặc nhập ngưỡng **Dừng khi còn**.
 Nếu để trống, tool vẫn kiểm tra đủ mồi cho hệ số hiện tại.
 **Start** chỉ lưu ngưỡng mồi tại `%APPDATA%\GameTool\fishing\settings.json`.
 Tool bỏ qua số lượt và thời gian nghỉ đã lưu ở phiên bản cũ.

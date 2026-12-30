@@ -15,6 +15,8 @@ from gametool.vision.templates import TemplateMatcher
 FISHING_READ_TIMEOUT_S = 3.0
 FISHING_READ_MAX_GAP_S = 1.5
 RESULT_OVERLAY_TIMEOUT_S = 20.0
+RESULT_RETRY_INTERVAL_S = 0.15
+POST_POPUP_DELAY_S = 0.25
 
 
 @dataclass(frozen=True)
@@ -381,14 +383,29 @@ class FishingResultDetector:
         panel = image[round(height * 0.33) : round(height * 0.7), 100:440]
         return float(cv2.cvtColor(panel, cv2.COLOR_BGR2GRAY).mean()) >= 80
 
+    @staticmethod
+    def clear_footer_point(image: np.ndarray, *, dimmed: bool) -> Point | None:
+        # The empty strip between Collection and the exit X stays below the cast
+        # button. Check it both before casting and through the dimmed overlay.
+        height, width = image.shape[:2]
+        if width != 540 or height < 960:
+            return None
+        point = Point(width // 3, height - 40)
+        patch = Rect(point.x - 12, point.y - 12, 24, 24).crop(image)
+        if (
+            patch.max() > (24 if dimmed else 80)
+            or cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).std() > 6
+        ):
+            return None
+        return point
+
     def dismiss_point(self, image: np.ndarray) -> Point | None:
         if not self.result_overlay_visible(image):
             return None
         close = self.close.match(image)
-        if close is None:
+        if close is None or abs(close.rect.center.y - (image.shape[0] - 40)) > 20:
             return None
-        # The X exits fishing if the overlay disappears before the tap lands.
-        return Point(image.shape[1] // 3, close.rect.center.y)
+        return self.clear_footer_point(image, dimmed=True)
 
 
 class FishingRunner(Runner):
@@ -424,7 +441,7 @@ class FishingRunner(Runner):
         self.timing_clicks = 0
         self.last_progress_at: float | None = None
         self.last_result_click_at: float | None = None
-        self.result_clicks = 0
+        self.footer_blocked = False
         self.last_reward_click_at: float | None = None
         self.reward_clicks = 0
         self.result_overlay_since: float | None = None
@@ -455,6 +472,13 @@ class FishingRunner(Runner):
         )
         runner.bait_budget = self.bait_budget
         return runner
+
+    def returned_to_home(self) -> None:
+        if self.result_overlay_since is not None:
+            # The gate is shared by successive rounds in both desktop and CLI.
+            self.input.gate.defer(POST_POPUP_DELAY_S)
+        self.finished = True
+        self.finished_reason = "returned_to_home"
 
     def process(self, frame: Frame) -> None:
         if self.paused_reason or self.finished or frame.index == self.last_index:
@@ -541,28 +565,28 @@ class FishingRunner(Runner):
             if now - self.result_overlay_since >= RESULT_OVERLAY_TIMEOUT_S:
                 self._pause("fishing result did not close", frame)
                 return
-            if dismiss_point is not None and (
-                self.last_result_click_at is None or now - self.last_result_click_at >= 5
+            if (
+                dismiss_point is not None
+                and not self.footer_blocked
+                and self.input.gate.ready()
+                and (
+                    self.last_result_click_at is None
+                    or now >= self.last_result_click_at + RESULT_RETRY_INTERVAL_S
+                )
             ):
-                if self.result_clicks >= 3:
-                    self._pause("fishing result did not close", frame)
+                if not self._within_click_limit(now, frame):
                     return
-                if self.input.gate.ready():
-                    self.input.tap(dismiss_point)
-                    self.click_times.append(now)
-                    self.events.append(
-                        {"event": "click", "screen": "result", "at": now, "score": 1.0}
-                    )
-                    self.last_clicked_screen = "result"
-                    self.last_result_click_at = now
-                    self.result_clicks += 1
+                self.input.tap(dismiss_point)
+                self.click_times.append(now)
+                self.events.append({"event": "click", "screen": "result", "at": now, "score": 1.0})
+                self.last_clicked_screen = "result"
+                self.last_result_click_at = now
             return
         if self.result_overlay_since is not None:
             self.last_index = frame.index
             home = self.screens["init"]["detectors"][0].detect(frame)
             if home is not None:
-                self.finished = True
-                self.finished_reason = "returned_to_home"
+                self.returned_to_home()
             elif now - self.result_overlay_since >= RESULT_OVERLAY_TIMEOUT_S:
                 self._pause("fishing result did not close", frame)
             return
@@ -574,8 +598,7 @@ class FishingRunner(Runner):
                 home = self.screens["init"]["detectors"][0].detect(frame)
                 if home is not None:
                     self.last_index = frame.index
-                    self.finished = True
-                    self.finished_reason = "returned_to_home"
+                    self.returned_to_home()
                     return
             if self.awaiting_progress_since is not None and now - self.awaiting_progress_since >= 15:
                 self._pause("fishing progress not detected after bite", frame)
@@ -589,8 +612,13 @@ class FishingRunner(Runner):
                 return
             event_count = len(self.events)
             super().process(frame)
-            if any(event.get("screen") == "bite" for event in self.events[event_count:]):
-                self.awaiting_progress_since = now
+            for event in self.events[event_count:]:
+                if event.get("screen") == "init":
+                    self.footer_blocked = (
+                        self.result.clear_footer_point(frame.image, dimmed=False) is None
+                    )
+                elif event.get("screen") == "bite":
+                    self.awaiting_progress_since = now
             return
         self.last_index = frame.index
         self.awaiting_progress_since = None

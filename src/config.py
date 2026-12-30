@@ -104,6 +104,7 @@ class ScreenConfig(BaseModel):
     decide: DecisionConfig | None = None
     session_end: bool = False
     expect_change: bool = True
+    retry_interval_s: float | None = Field(default=None, gt=0)
     once: bool = False
     next: list[str] = Field(default_factory=list)
     requires_previous: str | None = None
@@ -284,6 +285,8 @@ def compile_flow(
             "next": ["init"] if legacy_adventure_accept else spec.next,
             "requires_previous": spec.requires_previous,
         }
+        if spec.retry_interval_s is not None:
+            entry["retry_interval_s"] = spec.retry_interval_s
         if spec.detect_any is not None:
             entry["match_mode"] = "any"
         if spec.decide:

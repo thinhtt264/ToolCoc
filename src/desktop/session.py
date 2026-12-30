@@ -687,6 +687,8 @@ def wait_for_start(
             if verify_resolution:
                 check_resolution(source.raw_width, source.raw_height, density)
             if detector.detect(frame) is not None:
+                if isinstance(runner, FishingRunner) and runner.result_overlay_since is not None:
+                    runner.returned_to_home()
                 return True
             if isinstance(runner, FishingRunner) and (
                 runner.result.claim_point(frame.image) is not None

@@ -236,13 +236,13 @@ def test_fishing_wait_for_start_closes_leftover_popup(tmp_path: Path, popup: str
 
     flow = load_flow(root / "config/fishing.yaml", assets)
 
-    def make_runner():
-        clock = RealClock()
-        return compile_flow(flow, assets, GatedInput(Input(), ClickGate(clock, 1, (0, 0))), clock)
+    clock = SimpleNamespace(now=lambda: 0.0)
+    gate = ClickGate(clock, 0, (0, 0))
+    runner = compile_flow(flow, assets, GatedInput(Input(), gate), clock)
 
     ready = wait_for_start(
         Source(),
-        make_runner,
+        runner.new_round,
         DesktopControl(),
         verify_resolution=False,
         output=tmp_path,
@@ -252,6 +252,7 @@ def test_fishing_wait_for_start_closes_leftover_popup(tmp_path: Path, popup: str
     assert ready
     assert len(clicks) == 1
     assert any(event.get("screen") == popup for event in emitted)
+    assert gate.wait_time() == pytest.approx(0.25)
 
 
 def test_fishing_terminal_forever_restarts_after_reward(tmp_path: Path, monkeypatch):
@@ -433,7 +434,7 @@ def test_fishing_gui_counts_catches_and_completed_failures_once(
         root.destroy()
 
 
-def test_fishing_clicks_new_states_immediately_without_repeating_stale_frames():
+def test_fishing_clicks_new_states_immediately_except_first_cast_after_popup():
     root = Path(__file__).resolve().parents[1]
     flow = load_flow(root / "config/fishing.yaml", root / "assets")
     clock = SimpleNamespace(now=lambda: 0.0)
@@ -468,6 +469,9 @@ def test_fishing_clicks_new_states_immediately_without_repeating_stale_frames():
     assert next_round.screens is runner.screens
     assert next_round.predictor is not runner.predictor
     next_round.process(Frame(image, 0, 10))
+    assert len(taps) == 4
+    clock.now = lambda: 0.25
+    next_round.process(Frame(image, 0.25, 11))
     assert len(taps) == 5
 
 

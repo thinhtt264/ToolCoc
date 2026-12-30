@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -263,7 +264,9 @@ def test_fishing_init_confirms_bait_on_slow_adb_frames():
         runner.process(Frame(home, timestamp, index))
 
     assert runner.paused_reason is None
-    assert len(taps) == 1
+    # The one-second input gate must not consume the retry on the third frame.
+    assert [e["at"] for e in runner.events if e["event"] == "click"] == [0.547, 1.641]
+    assert len(taps) == 2
     assert runner.bait_budget.remaining == 532
 
 
@@ -989,6 +992,89 @@ def assert_tap_left_of_close(point):
     assert point is not None
     assert 140 <= point.x <= 190
     assert 900 <= point.y <= 945
+
+
+@pytest.fixture
+def fishing_round():
+    root = Path(__file__).resolve().parents[1]
+    home = cv2.imread(str(root / "tests/fixtures/fishing_avd_home.png"))
+    window = cv2.imread(str(root / "tests/fixtures/fishing_result_shell_ldplayer.jpg"))
+    # Exclude the LDPlayer title bar and right toolbar.
+    result = FrameNormalizer().normalize(window[28:1015, 2:557])
+    taps = []
+    clock = SimpleNamespace(value=0.0, now=lambda: clock.value)
+    flow = load_flow(root / "config/fishing.yaml", root / "assets")
+    controller = GatedInput(SimpleNamespace(tap=taps.append), ClickGate(clock, 0, (0, 0)))
+    runner = compile_flow(flow, root / "assets", controller, clock)
+    return runner, clock, taps, home, result
+
+
+def test_shell_result_retries_only_on_fresh_frames_until_home(fishing_round):
+    runner, clock, taps, home, result = fishing_round
+    runner.process(Frame(home, 0, 1))
+    for index, timestamp, expected in [
+        (2, 1.0, 2),
+        (3, 1.1, 2),
+        (3, 1.2, 2),
+        (4, 1.2, 3),
+        (5, 1.4, 4),
+        (6, 1.6, 5),
+    ]:
+        clock.value = timestamp
+        runner.process(Frame(result, timestamp, index))
+        assert len(taps) == expected
+        assert_tap_left_of_close(taps[-1])
+        assert runner.paused_reason is None
+
+    clock.value = 2
+    runner.process(Frame(home, 2, 7))
+    assert runner.finished_reason == "returned_to_home"
+    assert len(taps) == 5
+    next_round = runner.new_round()
+    next_round.bait_budget = FishingBaitBudget(FishingBaitReader(), None)
+    for index, (timestamp, expected) in enumerate(
+        [(2.01, 5), (2.24, 5), (2.25, 6), (2.74, 6), (2.75, 7)], 8
+    ):
+        clock.value = timestamp
+        next_round.process(Frame(home, timestamp, index))
+        assert len(taps) == expected
+    assert taps[5:] == [taps[0], taps[0]]
+
+
+@pytest.mark.parametrize("obstruction", ["home", "overlay"])
+def test_fishing_avoids_occupied_dismiss_area(fishing_round, obstruction):
+    runner, clock, taps, home, result = fishing_round
+    target = home if obstruction == "home" else result
+    target[900:945, 140:191] = home[901:946, 245:296]
+    runner.process(Frame(home, 0, 1))
+    for index in (2, 3):
+        clock.value = index
+        runner.process(Frame(result, clock.value, index))
+    assert len(taps) == 1
+    assert runner.paused_reason is None
+
+
+def test_cast_retries_quickly_only_while_cast_button_is_active(fishing_round):
+    runner, clock, taps, home, _ = fishing_round
+    runner.process(Frame(home, 0, 1))
+    clock.value = 0.5
+    runner.process(Frame(home, 0.5, 2))
+    assert len(taps) == 2
+    waiting = cv2.imread(str(Path(__file__).parent / "fixtures/fishing_waiting_avd.png"))
+    clock.value = 1
+    runner.process(Frame(waiting, 1, 3))
+    assert len(taps) == 2
+
+
+def test_repeated_dismissals_respect_rolling_click_limit(fishing_round):
+    runner, clock, taps, home, result = fishing_round
+    runner.max_clicks_per_minute = 2
+    runner.process(Frame(home, 0, 1))
+    for index, timestamp in enumerate((61.0, 61.2, 61.4), 2):
+        clock.value = timestamp
+        runner.process(Frame(result, timestamp, index))
+    assert len(taps) == 3
+    assert runner.paused_reason == "max clicks per minute"
 
 
 def test_fishing_runner_dismisses_dynamic_result_in_dark_area():
