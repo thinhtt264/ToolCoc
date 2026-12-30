@@ -985,6 +985,12 @@ def test_fishing_runner_schedules_click_from_slow_adb_trace(monkeypatch):
     assert runner.paused_reason is None
 
 
+def assert_tap_left_of_close(point):
+    assert point is not None
+    assert 140 <= point.x <= 190
+    assert 900 <= point.y <= 945
+
+
 def test_fishing_runner_dismisses_dynamic_result_in_dark_area():
     root = Path(__file__).resolve().parents[1]
     home = cv2.imread(str(root / "tests/fixtures/fishing_avd_home.png"))
@@ -1019,16 +1025,21 @@ def test_fishing_runner_dismisses_dynamic_result_in_dark_area():
     runner.process(Frame(result, clock.now(), 3))
 
     assert len(taps) == 3
-    assert 245 <= taps[2].x <= 295
-    assert 890 <= taps[2].y <= 945
+    assert_tap_left_of_close(taps[2])
     assert not runner.finished
 
     clock.value = 3.2
     runner.process(Frame(result, clock.now(), 4))
     assert len(taps) == 3
 
-    clock.value = 4
-    runner.process(Frame(home, clock.now(), 5))
+    clock.value = 8.2
+    runner.process(Frame(result, clock.now(), 5))
+    assert len(taps) == 4
+    assert_tap_left_of_close(taps[3])
+
+    clock.value = 9
+    runner.process(Frame(home, clock.now(), 6))
+    assert len(taps) == 4
     assert runner.finished_reason == "returned_to_home"
 
 
@@ -1094,7 +1105,7 @@ def test_reward_button_detection_ignores_dynamic_fish_and_normal_home():
     "fixture",
     ["fishing_competition_result_personal.png", "fishing_competition_result_team.png"],
 )
-def test_fishing_competition_result_closes_at_bottom_x(fixture):
+def test_fishing_competition_result_dismisses_left_of_close(fixture):
     root = Path(__file__).resolve().parents[1]
     result = FrameNormalizer().normalize(cv2.imread(str(root / "tests/fixtures" / fixture)))
     home = FrameNormalizer().normalize(
@@ -1104,7 +1115,7 @@ def test_fishing_competition_result_closes_at_bottom_x(fixture):
 
     point = detector.dismiss_point(result)
 
-    assert point is not None and 245 <= point.x <= 295 and 890 <= point.y <= 945
+    assert_tap_left_of_close(point)
     assert detector.dismiss_point(home) is None
 
 
@@ -1112,13 +1123,13 @@ def test_fishing_competition_result_closes_at_bottom_x(fixture):
     "fixture",
     ["fishing_result_orange_before.png", "fishing_result_orange_after.png"],
 )
-def test_fishing_result_with_bright_confetti_closes_at_bottom_x(fixture):
+def test_fishing_result_with_bright_confetti_dismisses_left_of_close(fixture):
     image = cv2.imread(str(Path(__file__).parent / "fixtures" / fixture))
     assert image is not None
 
     point = FishingResultDetector().dismiss_point(image)
 
-    assert point is not None and 245 <= point.x <= 295 and 890 <= point.y <= 945
+    assert_tap_left_of_close(point)
 
 
 def test_fishing_result_waits_through_obscured_close_button_without_progress_pause():
@@ -1192,7 +1203,8 @@ def test_fishing_result_can_appear_with_close_button_temporarily_hidden():
     assert taps == []
     clock.value = 12
     runner.process(Frame(result, 12, 2))
-    assert len(taps) == 1 and 245 <= taps[0].x <= 295
+    assert len(taps) == 1
+    assert_tap_left_of_close(taps[0])
     clock.value = 13
     runner.process(Frame(home, 13, 3))
     assert runner.finished_reason == "returned_to_home"
@@ -1283,7 +1295,8 @@ def test_fishing_runner_finishes_after_competition_result_returns_home():
 
     runner.process(Frame(result, clock.now(), 1))
     assert runner.paused_reason is None
-    assert len(taps) == 1 and 890 <= taps[0].y <= 945
+    assert len(taps) == 1
+    assert_tap_left_of_close(taps[0])
 
     clock.value = 12.5
     runner.process(Frame(home, clock.now(), 2))

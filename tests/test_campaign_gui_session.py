@@ -18,6 +18,23 @@ from gametool.tatari_assets import TatariCatalog
 from gametool.ui.app import GameToolWindow
 
 
+@pytest.mark.parametrize("saved", [True, False])
+def test_campaign_gui_consumes_monitor_silently_and_still_shows_progress(saved):
+    from gametool.ui.tabs.campaign.tab import handle_event
+
+    logs, statuses = [], []
+    window = SimpleNamespace(
+        append_log=lambda title, details, **kw: logs.append((title, details)),
+        campaign_status_var=SimpleNamespace(set=statuses.append),
+    )
+    assert handle_event(window, {"event": "campaign_monitor", "saved": saved, "run": "test"})
+    assert not logs and not statuses
+    message = "Đang kéo Morphanessa vào ô 4-4"
+    assert handle_event(window, {"event": "campaign_deploy_progress", "message": message})
+    assert logs == [("Triển khai", message)]
+    assert statuses == [message]
+
+
 @pytest.mark.parametrize(
     ("count", "manual", "errors", "expected_battles"),
     [

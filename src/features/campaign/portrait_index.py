@@ -139,7 +139,18 @@ class PortraitIndex:
         if result is None and self.native is not None and self.native[0] is image:
             native = True
             result = self.match(self.crop(image, point), element)
-        measure("indexed", started, native=native, accepted=result is not None)
+        expanded = False
+        if result is None:
+            # Include the lower face above the stars and bring small portraits
+            # closer to the catalog scale. Require the same geometric evidence.
+            portrait = image[y - 36 : y + 30, x - 38 : x + 37]
+            if portrait.shape[:2] == (66, 75) and np.ptp(portrait):
+                expanded = True
+                result = self.match(
+                    cv2.resize(portrait, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC),
+                    element,
+                )
+        measure("indexed", started, native=native, expanded=expanded, accepted=result is not None)
         return result
 
     def match(self, crop: np.ndarray, element: str) -> TatariReference | None:

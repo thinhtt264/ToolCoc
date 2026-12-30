@@ -139,6 +139,32 @@ def _same_card(before: np.ndarray, after: np.ndarray, point: Point) -> bool:
     )
 
 
+def _drag_refresh_issue(before: Frame, fresh: Frame | None, point: Point) -> str | None:
+    """Check continuity of an already verified card without trusting a new label."""
+    if fresh is None:
+        return "missing_frame"
+    if not _fresh(fresh, before):
+        return "stale"
+    if time.monotonic() - fresh.timestamp > 0.15:
+        return "refresh_too_old"
+    if not any(
+        abs(p.x - point.x) <= 3 and p.y == point.y for p in _visible_cards(fresh.image)
+    ):
+        return "card_moved"
+    if _card_is_deployed(fresh.image, point):
+        return "card_unavailable"
+    # Ignore animated borders. Bound both overall drift and localized changes
+    # in the portrait so a small sparkle cannot restart the entire scan.
+    x, y = point.x, point.y
+    diff = cv2.absdiff(
+        before.image[y - 28 : y + 28, x - 28 : x + 28],
+        fresh.image[y - 28 : y + 28, x - 28 : x + 28],
+    )
+    if float(diff.mean()) > 4 or np.mean(diff.max(axis=2) > 30) > 0.04:
+        return "portrait_changed"
+    return None
+
+
 class DirectDeploymentError(RuntimeError):
     def __init__(self, message: str, frame: Frame, diagnostics: dict[str, object]):
         super().__init__(message)
@@ -891,6 +917,7 @@ def deploy_formation_direct(
         confirmed_filter = current
         direction = -1
         final_rescan = False
+        consecutive_rescans = 0
         for _ in range(160):
             if not wanted:
                 break
@@ -931,7 +958,7 @@ def deploy_formation_direct(
             if not cards:
                 raise RuntimeError("Campaign roster is unrecognized")
             placed = False
-            rescan = False
+            rescan: str | None = None
             for point in cards:
                 if not _fully_visible(current.image, point):
                     measure("edge_deferred", element=group.element, x=point.x)
@@ -973,10 +1000,7 @@ def deploy_formation_direct(
                         raise InterruptedError("Campaign deployment stopped")
                     fresh = source.latest()
                     if fresh is None or not _fresh(fresh, current):
-                        measure("rescan", reason="stale")
-                        seen_cards.clear()
-                        rescan = True
-                        timing.successes = 0
+                        rescan = "stale"
                         break
                     fresh_portrait = cv2.resize(
                         fresh.image[point.y - 25 : point.y + 25, point.x - 25 : point.x + 25],
@@ -992,9 +1016,7 @@ def deploy_formation_direct(
                         or float(np.mean(cv2.absdiff(portrait, fresh_portrait))) >= 12
                     ):
                         current = fresh
-                        timing.successes = 0
-                        seen_cards.clear()
-                        rescan = True
+                        rescan = "unstable_card"
                         break
                     current = fresh
                 if rescan:
@@ -1014,8 +1036,7 @@ def deploy_formation_direct(
                         candidate_image, current.image, point, board, group.element, card_cache
                     )
                 if confirmed_card is None:
-                    seen_cards.clear()
-                    rescan = True
+                    rescan = "unconfirmed_identity"
                     break
                 card = confirmed_card
                 family = card.family.casefold()
@@ -1023,7 +1044,6 @@ def deploy_formation_direct(
                     continue
                 placement = wanted[family]
                 seen_alternates.setdefault(family, set()).add(f"{card.name} T{card.tier}")
-                on_progress(f"Đang kéo {card.name} vào ô {placement.row}-{placement.column}")
                 measure("scan_to_candidate", scan_started, family=family)
                 card_frame = current
                 accepted = False
@@ -1038,17 +1058,11 @@ def deploy_formation_direct(
                         and time.monotonic() - before.timestamp > 0.15
                     ):
                         refreshed = source.latest()
-                        if (
-                            refreshed is None
-                            or not _fresh(refreshed, before)
-                            or time.monotonic() - refreshed.timestamp > 0.15
-                            or not _same_card(before.image, refreshed.image, point)
-                        ):
-                            measure("rescan", reason="drag_frame_changed")
-                            seen_cards.clear()
-                            rescan = True
+                        rescan = _drag_refresh_issue(before, refreshed, point)
+                        if rescan or refreshed is None:
                             break
                         before = current = refreshed
+                        measure("reuse", element=group.element, family=family, reason="drag_refresh")
                     grid = (
                         campaign_board_grid(before.image)
                         if count
@@ -1077,18 +1091,19 @@ def deploy_formation_direct(
                                 source, controller, before, filter_x, count, count_reader,
                                 should_stop, confirmed_filter,
                             )
-                            seen_cards.clear()
                             direction = -1
                             final_rescan = False
-                            rescan = True
+                            rescan = "filter_changed"
                             break
                     if _card_is_deployed(before.image, point):
                         raise DirectDeploymentError("Campaign card unavailable", before, {})
                     if age > 1.5:
-                        seen_cards.clear()
-                        rescan = True
-                        timing.successes = 0
+                        rescan = "drag_frame_too_old"
                         break
+                    action = "Đang kéo lại" if drag_number else "Đang kéo"
+                    on_progress(f"{action} {card.name} vào ô {placement.row}-{placement.column}")
+                    if should_stop():
+                        raise InterruptedError("Campaign deployment stopped")
                     started = time.perf_counter()
                     hold_ms = timing.hold_ms if timing.backend == "wgc" else None
                     if hold_ms is None:
@@ -1306,12 +1321,10 @@ def deploy_formation_direct(
                             current.image, board, group.element, card
                         )
                         if refreshed_point is None:
-                            seen_cards.clear()
-                            rescan = True
+                            rescan = "retry_card_missing"
                             break
                         point = refreshed_point
                         card_frame = current
-                        on_progress(f"Đang kéo lại {card.name} vào ô {placement.row}-{placement.column}")
                 if not accepted:
                     if rescan:
                         break
@@ -1364,7 +1377,23 @@ def deploy_formation_direct(
                 wanted.pop(family)
                 placed = True
                 break
-            if placed or rescan:
+            if rescan:
+                consecutive_rescans += 1
+                measure(
+                    "rescan", reason=rescan, consecutive=consecutive_rescans,
+                    family=family, element=group.element, x=point.x, y=point.y,
+                )
+                if consecutive_rescans >= 5:
+                    raise DirectDeploymentError(
+                        f"Campaign roster unstable: {family} ({rescan})",
+                        current,
+                        {"reason": rescan, "consecutive": consecutive_rescans, "family": family},
+                    )
+                seen_cards.clear()
+                timing.successes = 0
+                continue
+            consecutive_rescans = 0
+            if placed:
                 continue
             start, end = (
                 (Point(470, 650), Point(90, 650))

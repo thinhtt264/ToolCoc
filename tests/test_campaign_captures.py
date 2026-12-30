@@ -23,6 +23,36 @@ def runtime():
     return CampaignRuntime(Path(__file__).resolve().parents[1] / "assets")
 
 
+def test_campaign_10_70_recognizes_cobbledon_in_second_rock_card(runtime):
+    from gametool.features.campaign.deployment.deploy import _identify_roster_card, _visible_cards
+
+    image = cv2.imread(str(Path(__file__).parent / "fixtures/campaign_10-70_cobbledon.png"))
+    point = _visible_cards(image)[1]
+    card = _identify_roster_card(image, point, runtime.board, "rock")
+    assert card is not None
+    assert (card.family, card.tier, card.name) == ("Rubblet", 2, "Cobbledon")
+    other = _identify_roster_card(image, _visible_cards(image)[3], runtime.board, "rock")
+    assert other is not None and (other.family, other.tier) == ("Dozy", 2)
+
+
+@pytest.mark.parametrize(
+    "fixture,element,x,name",
+    [
+        ("campaign_10-70_cobbledon.png", "rock", 144, "Cobbledon"),
+        ("campaign_10-70_sealing.jpg", "water", 282, "Sealing"),
+    ],
+)
+def test_campaign_10_70_index_resolves_difficult_cards_before_color_fallback(
+    runtime, fixture, element, x, name
+):
+    from gametool.core import Point
+
+    image = cv2.imread(str(Path(__file__).parent / "fixtures" / fixture))
+    for dx in (-1, 0, 1):
+        ref = runtime.board.portraits.identify(image, Point(x + dx, 645), element)
+        assert ref is not None and ref.name == name
+
+
 @pytest.mark.parametrize(
     "filename,expected",
     json.loads(

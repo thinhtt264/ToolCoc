@@ -156,6 +156,7 @@ def test_roster_card_prefers_geometrically_consistent_portrait(fixture, point, e
     [
         ("campaign_14-50_cobbledon_roster.png", Point(232, 645)),
         ("campaign_15-80_cobbledon_before_0094.jpg", Point(143, 645)),
+        ("campaign_10-70_cobbledon.png", Point(144, 645)),
     ],
 )
 def test_rock_roster_rechecks_cached_dozy_when_card_is_cobbledon(tmp_path, fixture, point):
@@ -712,7 +713,9 @@ def test_verified_drag_uses_fresh_frames_without_reidentifying_card(monkeypatch)
     assert not waits
 
 
-@pytest.mark.parametrize("change", ["count", "card", "stale", "unchanged"])
+@pytest.mark.parametrize(
+    "change", ["count", "card", "stale", "unchanged", "pixel", "sparkle", "persistent"]
+)
 def test_slow_recognition_rechecks_new_frame_before_drag(monkeypatch, change):
     import time
 
@@ -721,47 +724,73 @@ def test_slow_recognition_rechecks_new_frame_before_drag(monkeypatch, change):
     frame, lookup, source, controller, board, reader, count, actions = _single_pandaroot_game()
     latest, drag = source.latest, controller.drag
     ready = False
-    scans = 0
+    scans, messages, rescans = [], [], []
     refreshed = False
 
-    def progress(message):
-        nonlocal ready, scans
-        if message.startswith("Đang kéo "):
+    def measure(phase, *args, **fields):
+        nonlocal ready
+        if phase == "scan_to_candidate":
             ready = True
-            scans += 1
+            scans.append(fields["family"])
+            assert len(scans) <= 6, "Repeated the same scan without progress"
+        if phase == "rescan":
+            rescans.append(fields)
 
     def refresh():
-        nonlocal refreshed
+        nonlocal refreshed, ready
         current = latest()
-        if ready and not refreshed:
+        if ready:
+            ready = False
             refreshed = True
             if change == "count":
                 count[0] = 1
-            if change == "card":
+            if change in ("card", "persistent", "pixel", "sparkle"):
                 current = replace(current, image=current.image.copy())
-                current.image[620:670, 251:301] = 0
+                if change == "pixel":
+                    current.image[645, 276, 0] ^= 1
+                elif change == "sparkle":
+                    current.image[635:640, 268:273] = 255
+                else:
+                    current.image[620:670, 251:301] = 0
             if change == "stale":
                 return replace(current, timestamp=time.monotonic() - 0.5)
-        return replace(current, timestamp=time.monotonic() - (0 if ready else 0.36))
+            return replace(current, timestamp=time.monotonic())
+        slow = not refreshed or (change == "persistent" and not count[0])
+        return replace(current, timestamp=time.monotonic() - (0.36 if slow else 0))
 
     def checked_drag(start, end, duration_ms, *, hold_ms):
         assert refreshed and change != "count"
-        assert scans == (2 if change in ("card", "stale") else 1)
+        assert len(scans) == (2 if change in ("card", "stale") else 1)
+        assert messages == ["Đang kéo Pandaroot vào ô 3-2"]
         drag(start, end, duration_ms)
+
+    def progress(message):
+        if message.startswith("Đang kéo "):
+            messages.append(message)
 
     source.latest = refresh
     source.last_backend = "wgc"
     controller.drag = checked_drag
+    monkeypatch.setattr(direct, "measure", measure)
     monkeypatch.setattr(direct, "RECALL_STABILITY_INTERVAL_S", 0)
     args = frame, lookup, source, controller, board, reader
-    if change == "count":
-        with pytest.raises(direct.DirectDeploymentError, match="count changed"):
+    if change in ("count", "persistent"):
+        reason = "count changed" if change == "count" else "unstable"
+        with pytest.raises(direct.DirectDeploymentError, match=reason):
             direct.deploy_formation_direct(*args, on_progress=progress)
+        assert not messages
         assert not any(a[0] == "drag" for a in actions)
+        if change == "persistent":
+            assert [r["consecutive"] for r in rescans] == [1, 2, 3, 4, 5]
+            assert all(r["reason"] == "portrait_changed" for r in rescans)
     else:
         outcome = direct.deploy_formation_direct(*args, on_progress=progress)
         assert outcome.deployed == ("Pandaroot",)
         assert [a[0] for a in actions].count("drag") == 1
+        if change in ("card", "stale"):
+            assert rescans[0]["reason"] == ("portrait_changed" if change == "card" else "stale")
+        else:
+            assert not rescans
 
 
 def test_direct_deploy_recovers_changed_filter_without_recalling_first_card(monkeypatch):
@@ -1795,9 +1824,16 @@ def test_direct_deploy_retries_only_the_missed_drag():
         original_drag(start, end, duration_ms)
 
     controller.drag = intermittent_drag
-    outcome = deploy_formation_direct(frame, lookup, source, controller, board, reader)
+    progress = []
+    outcome = deploy_formation_direct(
+        frame, lookup, source, controller, board, reader, on_progress=progress.append
+    )
 
     assert attempts == 2
+    assert [msg for msg in progress if msg.startswith("Đang kéo")] == [
+        "Đang kéo Pandaroot vào ô 5-4",
+        "Đang kéo lại Pandaroot vào ô 5-4",
+    ]
     assert count[0] == 1
     assert outcome.deployed == ("Pandaroot",)
     assert [action[2] for action in actions if action[0] == "drag"] == [

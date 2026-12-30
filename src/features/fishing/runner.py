@@ -385,7 +385,10 @@ class FishingResultDetector:
         if not self.result_overlay_visible(image):
             return None
         close = self.close.match(image)
-        return close.rect.center if close is not None else None
+        if close is None:
+            return None
+        # The X exits fishing if the overlay disappears before the tap lands.
+        return Point(image.shape[1] // 3, close.rect.center.y)
 
 
 class FishingRunner(Runner):

@@ -136,6 +136,28 @@ def test_short_retry_requires_consecutive_fresh_frames(monkeypatch, late_success
     assert stable_miss is not late_success
 
 
+def test_drag_refresh_keeps_verified_water_portrait_through_small_effects(monkeypatch):
+    from gametool.features.campaign.deployment import direct
+
+    image = cv2.imread("tests/fixtures/campaign_64-20_water_selected.png")
+    point = Point(55, 645)
+    before = Frame(image, 9.65, 1)
+    monkeypatch.setattr(direct.time, "monotonic", lambda: 10.0)
+    assert direct._drag_refresh_issue(before, None, point) == "missing_frame"
+    assert direct._drag_refresh_issue(before, Frame(image, 9.8, 2), point) == "refresh_too_old"
+    for index in range(13):
+        animated = image.copy()
+        animated[640:644, 44 + index : 48 + index] = 255
+        animated[684:690, 24:84] = 255
+        assert not direct._same_card(image, animated, point)
+        assert direct._drag_refresh_issue(before, Frame(animated, 10, 2), point) is None
+    replaced = image.copy()
+    replaced[617:673, 27:83] = image[617:673, 116:172]
+    assert direct._drag_refresh_issue(before, Frame(replaced, 10, 2), point) == "portrait_changed"
+    moved = np.roll(image, 30, axis=1)
+    assert direct._drag_refresh_issue(before, Frame(moved, 10, 2), point) == "card_moved"
+
+
 def test_confirmed_miss_uses_short_retry_then_keeps_successful_pacing():
     timing = DragTiming()
     timing.select("wgc")

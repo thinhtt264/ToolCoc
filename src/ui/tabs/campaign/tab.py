@@ -99,12 +99,7 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
 def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
     match event["event"]:
         case "campaign_monitor":
-            details = (
-                f"Đã lưu performance.jsonl · {event['run']}"
-                if event["saved"]
-                else "Không ghi được performance.jsonl"
-            )
-            self.append_log("Monitor", details, module="campaign")
+            return True
         case "campaign_runtime_ready":
             self.append_log("Chiến dịch", "Đã nạp dữ liệu vào bộ nhớ", module="campaign")
         case "campaign_runtime_error":
