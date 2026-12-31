@@ -9,7 +9,6 @@ from gametool.features.rally.windows import RallyWindowInput
 from gametool.ui.app import GameToolWindow
 from gametool.ui.event_pump import handle_event
 from gametool.ui.tabs import rally
-from gametool.ui.tabs.campaign import tab as campaign
 
 
 @pytest.mark.usefixtures("collect_tk_cycles")
@@ -86,7 +85,7 @@ def test_san_vang_tab_has_visible_new_badge_and_start_stop(monkeypatch, tmp_path
 
         window.start_campaign()
         window.stop()
-        campaign.handle_event(window, {"event": "campaign_manual_ready"})
+        assert window.campaign_pinball_button.instate(["!disabled"])
         assert all(button.instate(["disabled"]) for button in (*starts, *stops))
         handle_event(window, {"event": "worker_done"})
         assert all(button.instate(["!disabled"]) for button in starts)

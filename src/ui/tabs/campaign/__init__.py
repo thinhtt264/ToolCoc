@@ -1,1 +1,1 @@
-"""Campaign tab and formation editor."""
+"""Campaign tab and formation preview."""

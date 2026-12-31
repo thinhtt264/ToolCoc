@@ -6,7 +6,8 @@ Trong tab **Chiến dịch**, bấm **Start** để chạy. Dùng một trong [b
 Khi so sánh hiệu năng giữa các cấu hình, ghi lại cả độ phân giải, DPI và kích thước cửa sổ WGC cho từng phiên.
 
 - Tool tự ưu tiên WGC trên cửa sổ LDPlayer của Windows. Nếu cửa sổ thay đổi, ảnh cũ, trống hoặc quá hạn chờ, tool thử ADB. Thời gian chờ WGC điều chỉnh theo độ trễ ADB và số lần mất ảnh liên tiếp. Mỗi lượt vẫn thử lại WGC. Kết nối ADB vẫn dùng để kiểm tra thiết bị, phiên bản và tín hiệu chuyển cảnh.
-- Mặc định tool bám theo family và ô của đội đề xuất. Tùy chọn **Giữ đội thắng đến khi thua hoặc gặp trùm** chỉ áp dụng cho hai ải liên tiếp cùng chương, có đội đã đặt trong phiên, đủ 15 quân và không chỉnh thủ công. Tool nhận biết trùm qua bước bấm nút Trùm trên bản đồ. Đề xuất của ải mới vẫn được tải và hiển thị.
+- So sánh hai chế độ bằng trường `mode` của sự kiện `session`. Giá trị `auto` là theo dõi trực tiếp, `pinball` là quay về Pinball. Chọn cùng chuỗi ải, đội ban đầu và cấu hình máy. Dùng thời gian toàn phiên và mã ải đầu, cuối để so sánh. Khi ở Pinball, nhiều ải có thể trôi qua giữa hai lần đọc mã ải nên số lượt triển khai không phản ánh số ải đã qua.
+- Khi ở Pinball, tool chờ TV và ưu tiên đóng popup Tuyển Chọn Tatari Mới. Trong cùng phiên, `TransitionHints` ghép push và pop của `ed.PetSelectGiftMainView` theo thiết bị, PID và `instanceId`. Khoảng im lặng không tự xóa trạng thái popup. Nếu thiếu pop, hai khung mới liên tiếp không còn popup sẽ xóa trạng thái. Logcat chỉ hỗ trợ nhận diện. Ảnh hiện tại phải có cả ô chọn quà và nút X. Ảnh cũ hoặc mất kết nối không được dùng để xác nhận mây vàng hay qua ải.
 
 **Monitor chỉ ghi khi phiên kết thúc.** Trong lúc chạy, tool giữ các dòng JSON gần nhất trong RAM, tối đa 4 MiB dữ liệu đã mã hóa. Sau khi nhấn **Stop**, chờ phiên kết thúc rồi kiểm tra thời gian cập nhật của file. GUI không hiển thị thông báo ghi log hiệu năng. Phiên kết thúc bình thường, dừng sớm, lỗi và thử lại đều có log. Một lần tự thử lại dùng cùng mã phiên, chỉ lưu khi lượt cuối kết thúc. Khi đóng cửa sổ, worker Chiến dịch được phép hoàn tất việc dừng và ghi log. Buộc tắt tiến trình hoặc mất điện trước khi ghi sẽ mất dữ liệu đang giữ trong RAM.
 
@@ -35,7 +36,7 @@ Dùng `--run` với mã phiên nếu cần lọc riêng. `--by-turn` nhóm theo 
 | `cache`, `learning`, `reuse` | Hit/miss theo lần tra cứu, số mẫu lưu, loại hoặc cách ly và số thẻ giữ nguyên hình. Một thẻ có thể được tra nhiều lần. |
 | `stability`, `drag`, `count_wait`, `confirmation` | Đo kiểm tra thẻ ổn định, tuổi ảnh lúc duyệt kéo, thời gian thực thi input và thời gian xác nhận. `duration_ms` là thời gian di chuyển yêu cầu. `hold_ms` là thời gian giữ thẻ của PostMessage. `drag.ms` gồm cả giữ thẻ. |
 | `retry`, `wrong_family`, `wrong_slot`, `unverified_slot` | Xem theo lượt và đối chiếu `confirmation.redirected` để nhận biết ca được chuyển về ô hợp lệ. |
-| `deployment`, `battle_start`, `keep_winning` | Tổng thời gian xếp đội, thời gian mở trận và lượt dùng lại đội thắng. Tách lượt xếp không thành công khi so sánh. |
+| `deployment`, `battle_start` | Tổng thời gian xếp đội và thời gian mở trận. Tách lượt xếp không thành công khi so sánh. |
 
 Không cộng các pha lồng nhau. Ví dụ `confirmation` đã bao gồm `count_wait`. `deployment` đã gồm nhận diện, kéo và xác nhận. Để so máy yếu, giữ cùng phiên bản game, cấu hình, đội ban đầu và ải. Chạy nhiều lượt, nhóm kết quả theo nguồn ảnh thực tế trong `capture.backend` và tách lần đầu học thẻ khỏi các lần sau. Ghi số lần xếp lại, trận thua, sai family, sai ô và tổng số ải qua được cùng với P50/P95. Không suy rộng P95 từ vài lượt.
 

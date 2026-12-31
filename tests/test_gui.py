@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 from gametool.core import Frame, Point
 from gametool.desktop.session import DesktopControl, DesktopSettings, load_settings
-from gametool.features.campaign.selection import CampaignFormationSelection
 from gametool.ui.app import GameToolWindow
 
 
@@ -1679,7 +1678,7 @@ def test_campaign_waiting_for_bar_keeps_current_status():
 
 
 @pytest.mark.usefixtures("collect_tk_cycles")
-def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, monkeypatch):
+def test_campaign_arrows_preview_before_start_and_during_battle(tmp_path, monkeypatch):
     from dataclasses import replace
 
     from gametool.features.campaign.formations import resolve_campaign_positions
@@ -1722,16 +1721,15 @@ def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, 
         for row, units in zip(window.campaign_cells, second.formation.board, strict=True):
             for cell, unit in zip(row, units, strict=True):
                 assert bool(cell.cget("image")) == (unit is not None)
-        window.campaign_customize_button.invoke()
         window.start_campaign()
-        assert previous.instate(["disabled"]) and following.instate(["disabled"])
+        assert window.campaign_start_button.instate(["disabled"])
         assert editor.variant_for("35-36") == 1
         window.worker = SimpleNamespace(is_alive=lambda: True)
         tab.handle_event(window, {
             "event": "campaign_formation", "chapter": 35, "stage": 36, "variant": 2,
             "variants": total, "level": second.formation.level, "source_url": "", "errors": [],
         })
-        assert window.campaign_customize_button.instate(["disabled"])
+        assert window.campaign_pinball_button.instate(["disabled"])
         following.invoke()
         assert "Lượt sau" in window.campaign_stage_var.get()
         assert f"Đội 3/{total}" in window.campaign_stage_var.get()
@@ -1739,16 +1737,12 @@ def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, 
         assert editor.preview_lookup() == load("35-36", 2)
         previous.invoke()
         assert "Lượt sau" not in window.campaign_stage_var.get()
-        tab.handle_event(window, {"event": "campaign_manual_ready", "stage": "35-36"})
         following.invoke()
-        assert editor.active_lookup() == load("35-36", 2)
         window.start_campaign()
-        assert window._campaign_resume.is_set()
-        previous.invoke()
-        assert editor.preview_lookup() == second
-        assert editor.active_lookup() == load("35-36", 2)
-        event_pump.handle_event(window, {"event": "worker_done"})
         assert editor.active_lookup() == second
+        event_pump.handle_event(window, {"event": "worker_done"})
+        assert window.campaign_pinball_button.instate(["!disabled"])
+        assert editor.active_lookup() == load("35-36", 2)
         assert "Lượt sau" not in window.campaign_stage_var.get()
         single = load("1-1")
         editor.load("1-1", replace(single, formation=replace(single.formation, variants=1)))
@@ -1756,6 +1750,61 @@ def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, 
         assert previous.instate(["disabled"]) and following.instate(["disabled"])
     finally:
         root.destroy()
+
+
+@pytest.mark.usefixtures("collect_tk_cycles")
+def test_campaign_mode_persists_before_start_and_rolls_back_on_write_error(tmp_path, monkeypatch):
+    from gametool.desktop.session import CampaignSettings, FishingSettings, save_settings
+    from gametool.ui.tabs.campaign import tab
+
+    path = tmp_path / "campaign/settings.json"
+    monkeypatch.setattr("gametool.ui.app.data_root", lambda: tmp_path)
+    monkeypatch.setattr("gametool.ui.app.PUBLIC_KEYS", {})
+    errors = []
+    monkeypatch.setattr(tab.messagebox, "showerror", lambda *a, **kw: errors.append(a))
+    for expected in (False, True, False):
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            pytest.skip("Tk display unavailable")
+        try:
+            root.tk.call("tk", "scaling", 1.5)
+            window = GameToolWindow(root)
+            monkeypatch.setattr(window, "_start_checked_worker", lambda *_: None)
+            window.notebook.select(window.notebook.tabs()[2])
+            root.geometry("800x580")
+            root.update()
+            button = window.campaign_pinball_button
+            assert button.winfo_width() >= button.winfo_reqwidth()
+            assert window.campaign_return_to_pinball.get() is expected
+            if not expected and not path.exists():
+                button.focus_force()
+                root.update()
+                button.event_generate("<space>")
+                root.update()
+            else:
+                button.invoke()
+            assert CampaignSettings.load(path).return_to_pinball is not expected
+            save_settings(tmp_path / "fishing/settings.json", FishingSettings(20))
+            assert json.loads(path.read_text()) == {"return_to_pinball": not expected}
+            if expected:
+                window.start_campaign()
+                assert button.instate(["disabled"])
+                button.invoke()
+                assert not window.campaign_return_to_pinball.get()
+                window.stop()
+                assert button.instate(["!disabled"])
+
+            def fail(*args):
+                raise OSError("full")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(tab, "save_settings", fail)
+                button.invoke()
+                assert window.campaign_return_to_pinball.get() is not expected
+        finally:
+            root.destroy()
+    assert len(errors) == 3
 
 
 @pytest.mark.usefixtures("collect_tk_cycles")
@@ -1780,7 +1829,7 @@ def test_campaign_images_and_log_are_visible_together(tmp_path: Path, monkeypatc
         root.update()
 
         assert window._campaign_warm_started
-        assert not window.campaign_keep_winning.get()
+        assert not window.campaign_return_to_pinball.get()
         controls = window.campaign_start_button.master.winfo_children()
         assert not any(widget.winfo_class() == "TCombobox" for widget in controls)
         assert not any(
@@ -1792,9 +1841,14 @@ def test_campaign_images_and_log_are_visible_together(tmp_path: Path, monkeypatc
         assert window.campaign_log.winfo_ismapped()
         assert window.campaign_log.winfo_width() >= 350
         assert window.campaign_log.winfo_height() >= 150
-        window.campaign_customize_button.invoke()
-        assert window.campaign_customize_button.cget("text") == "Dùng đề xuất"
-        assert window._campaign_editor.manual_enabled
+        for row in window.campaign_cells:
+            for cell in row:
+                assert cell.winfo_class() == "TLabel"
+                assert not root.tk.getboolean(cell.cget("takefocus"))
+                assert cell.cget("text") != "+"
+                assert not cell.bind("<Button-1>") and not cell.bind("<space>")
+        window.campaign_cells[2][0].event_generate("<Enter>")
+        assert "Ô 3-1" in window.campaign_hover_var.get()
 
         # The reported window's client area excludes the Windows title and menu bars.
         capture = cv2.imread(str(Path(__file__).parent / "fixtures/campaign_clipped_client.png"))
@@ -1826,109 +1880,6 @@ def test_campaign_images_and_log_are_visible_together(tmp_path: Path, monkeypatc
         del window
         root.destroy()
         gc.collect()
-
-
-@pytest.mark.parametrize(
-    ("manual", "expected"),
-    [
-        (False, "Bấm Tùy chỉnh để chọn Tatari cho từng ô."),
-        (True, "Bấm Start để đọc mã màn và nạp đội hình, sau đó chọn ô này."),
-    ],
-)
-def test_campaign_cell_explains_why_selection_is_unavailable_before_stage_load(
-    monkeypatch, manual, expected
-):
-    messages = []
-    monkeypatch.setattr(
-        "gametool.ui.app.messagebox.showinfo",
-        lambda title, message, parent: messages.append((title, message)),
-    )
-    window = GameToolWindow.__new__(GameToolWindow)
-    window._campaign_editor = CampaignFormationSelection()
-    window._campaign_editor.manual_enabled = manual
-    window.worker = None
-    window.root = object()
-
-    window._choose_campaign_cell(0, 0)
-
-    assert messages == [("Chưa có đội hình", expected)]
-
-
-@pytest.mark.usefixtures("collect_tk_cycles")
-def test_campaign_picker_shows_one_image_per_family_and_filters_elements():
-    from tkinter import ttk
-
-    from gametool.features.campaign.formations import BundledFormationProvider, FormationLookup
-    from gametool.tatari_assets import TatariCatalog
-
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("Tk display unavailable")
-    root.withdraw()
-    try:
-        GameToolWindow._configure_style(root)
-        assets = Path(__file__).resolve().parents[1] / "assets"
-        catalog = TatariCatalog(assets)
-        editor = CampaignFormationSelection()
-        editor.load(
-            "35-35", FormationLookup(BundledFormationProvider(assets).get(35, 35), "test", ())
-        )
-        editor.manual_enabled = True
-        window = GameToolWindow.__new__(GameToolWindow)
-        window.root = root
-        window.worker = None
-        window._campaign_waiting_for_edit = False
-        window._campaign_editor = editor
-        window._campaign_catalog = catalog
-        window._render_campaign_board = lambda: None
-
-        window._choose_campaign_cell(0, 0)
-        root.update()
-        dialog = next(child for child in root.winfo_children() if isinstance(child, tk.Toplevel))
-
-        def descendants(widget):
-            for child in widget.winfo_children():
-                yield child
-                yield from descendants(child)
-
-        def cards():
-            return [
-                widget for widget in descendants(dialog)
-                if isinstance(widget, tk.Frame) and str(widget.cget("highlightthickness")) == "2"
-            ]
-
-        assert len(cards()) == 71
-        water = next(
-            widget for widget in descendants(dialog)
-            if isinstance(widget, tk.Button) and widget.cget("text") == "Nước"
-        )
-        water.invoke()
-        root.update()
-        assert len(cards()) == 14
-        all_filter = next(
-            widget for widget in descendants(dialog)
-            if isinstance(widget, tk.Button) and widget.cget("text") == "Tất cả"
-        )
-        all_filter.invoke()
-        search = next(widget for widget in descendants(dialog) if isinstance(widget, ttk.Entry))
-        search_name = str(search.cget("textvariable"))
-        assert root.tk.call("trace", "info", "variable", search_name)
-        search.insert(0, "firecoil")
-        root.update()
-        assert len(cards()) == 1
-        assert any(
-            isinstance(widget, tk.Label) and widget.cget("text") == "Charflutter"
-            for widget in descendants(dialog)
-        )
-        cards()[0].event_generate("<Button-1>")
-        root.update()
-        assert not root.tk.call("trace", "info", "variable", search_name)
-        lookup = editor.active_lookup()
-        assert lookup.formation is not None
-        assert lookup.formation.board[0][0].family == "Ashlarva"
-    finally:
-        root.destroy()
 
 
 @pytest.mark.usefixtures("collect_tk_cycles")

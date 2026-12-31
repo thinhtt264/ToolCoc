@@ -19,7 +19,8 @@ def build(
     tab: ttk.Frame,
     get_target: Callable[[], LdWindow | None] = lambda: None,
     on_tracking_changed: Callable[[], None] = lambda: None,
-) -> tuple[Callable[[], bool], ttk.Button]:
+    can_start: Callable[[], bool] = lambda: True,
+) -> tuple[Callable[[], bool], ttk.Button, Callable[[], None], Callable[[], bool]]:
     controls = ttk.Frame(tab)
     controls.pack(fill="x")
     ttk.Label(controls, text="Màn").pack(side="left")
@@ -61,6 +62,7 @@ def build(
     capture: Thread | None = None
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="treasure-solver")
     job: Future[Result] | None = None
+    drained: Future[None] | None = None
     observation: BoardObservation | None = None
     cells: tuple[str, ...] | None = None
     displayed: Result | None = None
@@ -454,13 +456,30 @@ def build(
             )
         poll_id = tab.after(40, poll)
 
-    def toggle_tracking() -> None:
-        nonlocal capture, stop, events, active, poll_id
+    def stop_tracking() -> None:
+        nonlocal poll_id
         if active:
             if poll_id is not None:
                 tab.after_cancel(poll_id)
                 poll_id = None
             finish("Đã dừng theo dõi.")
+
+    def stop_for_update() -> None:
+        nonlocal drained
+        stop_tracking()
+        # The single solver thread may still be unwinding a cancelled calculation.
+        if capture is not None and drained is None:
+            drained = executor.submit(lambda: None)
+
+    def idle() -> bool:
+        return (capture is None or not capture.is_alive()) and (drained is None or drained.done())
+
+    def toggle_tracking() -> None:
+        nonlocal capture, stop, events, active, poll_id
+        if active:
+            stop_tracking()
+            return
+        if not can_start():
             return
         if sys.platform != "win32":
             status.configure(text="Theo dõi WGC cần Windows và LDPlayer.")
@@ -508,4 +527,4 @@ def build(
     def is_tracking() -> bool:
         return active
 
-    return is_tracking, toggle
+    return is_tracking, toggle, stop_for_update, idle

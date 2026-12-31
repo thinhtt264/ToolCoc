@@ -7,8 +7,21 @@ from functools import partial
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING, Any
 
+from gametool.desktop.session import CampaignSettings, save_settings
+
 if TYPE_CHECKING:
     from gametool.ui.app import GameToolWindow
+
+
+def _save_mode(self: GameToolWindow) -> None:
+    settings = CampaignSettings(self.campaign_return_to_pinball.get())
+    try:
+        save_settings(self._campaign_settings_path, settings)
+    except OSError as error:
+        self.campaign_return_to_pinball.set(self._campaign_settings.return_to_pinball)
+        messagebox.showerror("Không lưu được chế độ Chiến dịch", str(error), parent=self.root)
+        return
+    self._campaign_settings = settings
 
 
 def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
@@ -27,16 +40,25 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         campaign_options, text="Stop", command=self.stop, state="disabled", style="Stop.TButton"
     )
     self.campaign_stop_button.pack(side="left", padx=(0, 8))
-    self.campaign_customize_button = ttk.Button(
-        campaign_options, text="Tùy chỉnh", command=self._toggle_campaign_manual
+    style = ttk.Style(campaign_tab)
+    style.configure("Campaign.TCheckbutton", font=("Segoe UI", 10), padding=(6, 2))
+    style.map(
+        "Campaign.TCheckbutton",
+        foreground=[("disabled", "#68778e"), ("selected", "#2469d8"), ("active", "#2469d8")],
+        indicatorbackground=[("selected", "#2469d8")],
     )
-    self.campaign_customize_button.pack(side="left")
-    self.campaign_keep_winning = tk.BooleanVar(value=False)
-    ttk.Checkbutton(
+    self.campaign_return_to_pinball = tk.BooleanVar(
+        master=campaign_tab, value=self._campaign_settings.return_to_pinball
+    )
+    self.campaign_pinball_button = ttk.Checkbutton(
         campaign_options,
-        text="Giữ đội thắng đến khi thua hoặc gặp trùm",
-        variable=self.campaign_keep_winning,
-    ).pack(side="left", padx=8)
+        text="Tự động chiến đấu\nQuay lại trang Pinball để tối ưu thời gian",
+        style="Campaign.TCheckbutton",
+        variable=self.campaign_return_to_pinball,
+        command=partial(_save_mode, self),
+        takefocus=True,
+    )
+    self.campaign_pinball_button.pack(side="left", padx=4)
     self.campaign_status_var = tk.StringVar(value="Sẵn sàng. Mở trang chủ Chiến dịch.")
     ttk.Label(
         campaign_tab, textvariable=self.campaign_status_var, style="Status.TLabel", padding=(10, 4)
@@ -57,7 +79,7 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         self.campaign_variant_buttons.append(button)
     self.campaign_stage_var = tk.StringVar(value="Bấm Start để đọc màn. Dùng ← → để chọn đội.")
     ttk.Label(stage_row, textvariable=self.campaign_stage_var).pack(side="left")
-    self.campaign_hover_var = tk.StringVar(value="Chọn ô để xem Tatari")
+    self.campaign_hover_var = tk.StringVar(value="Di chuột để xem Tatari")
     ttk.Label(stage_row, textvariable=self.campaign_hover_var, style="Muted.TLabel").pack(
         side="right"
     )
@@ -83,12 +105,15 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         campaign_board.grid_rowconfigure(row, weight=1, uniform="rows")
         cells = []
         for column in range(5):
-            cell = ttk.Button(
+            cell = ttk.Label(
                 campaign_board,
                 text="·",
                 width=1,
                 padding=0,
-                command=partial(self._choose_campaign_cell, row, column),
+                anchor="center",
+                takefocus=False,
+                relief="solid",
+                borderwidth=1,
             )
             cell.grid(row=row, column=column, sticky="nsew", padx=1, pady=1)
             cell.bind("<Enter>", partial(self._show_campaign_cell, row, column))
@@ -96,7 +121,7 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         self.campaign_cells.append(cells)
 
     def resize_portraits(event: tk.Event) -> None:
-        # Leave room for the button border, focus ring and one pixel of grid rounding.
+        # Leave room for the cell border and grid rounding.
         size = max(1, min(event.width, event.height) - 7)
         if size != self._campaign_portrait_size:
             self._campaign_portrait_size = size
@@ -117,14 +142,13 @@ def _set_arrows(self: GameToolWindow, enabled: bool) -> None:
         button.configure(state="normal" if enabled else "disabled")
 
 
-def set_editable(self: GameToolWindow, enabled: bool, *, allow_queue: bool = False) -> None:
-    self.campaign_customize_button.configure(state="normal" if enabled else "disabled")
+def finish_session(self: GameToolWindow) -> None:
+    self.campaign_pinball_button.configure(state="normal")
     editor = self._campaign_editor
-    if enabled and editor.pending_variant is not None:
+    if editor.pending_variant is not None:
         editor.apply_pending()
         _show_preview(self)
-    can_choose = (enabled or allow_queue) and editor.stage is not None
-    _set_arrows(self, can_choose and editor.active_lookup().variants > 1)
+    _set_arrows(self, editor.stage is not None and editor.active_lookup().variants > 1)
 
 
 def _show_variant(
@@ -168,13 +192,13 @@ def _show_preview(self: GameToolWindow) -> None:
         formation.source_url,
         pending=pending is not None,
     )
-    self.campaign_hover_var.set("Chọn ô để xem Tatari")
+    self.campaign_hover_var.set("Di chuột để xem Tatari")
 
 
 def _change_variant(self: GameToolWindow, step: int) -> None:
     editor = self._campaign_editor
     code = editor.stage
-    running = self.worker is not None and not self._campaign_waiting_for_edit
+    running = self.worker is not None
     if code is None or (running and self.active_module != "campaign"):
         return
     total = editor.active_lookup().variants
@@ -199,8 +223,7 @@ def _change_variant(self: GameToolWindow, step: int) -> None:
         self.campaign_status_var.set(message)
         self.append_log("Chọn đội", message, module="campaign")
         return
-    action = "Tiếp tục" if self._campaign_waiting_for_edit else "Start"
-    self.campaign_status_var.set(f"Đã chọn đội {variant + 1} cho màn {code}. Bấm {action} để dùng.")
+    self.campaign_status_var.set(f"Đã chọn đội {variant + 1} cho màn {code}. Bấm Start để dùng.")
 
 
 def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
@@ -282,13 +305,6 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 _show_preview(self)
             for error in event["errors"]:
                 self.append_log("Nguồn lỗi", error, module="campaign")
-        case "campaign_manual_ready":
-            if self.campaign_control.stop_event.is_set() or getattr(self, "_update_blocked", False):
-                return True
-            self._campaign_waiting_for_edit = True
-            self.campaign_start_button.configure(text="Tiếp tục", state="normal")
-            set_editable(self, True)
-            self.campaign_status_var.set("Chọn đội hoặc chỉnh Tatari rồi bấm Tiếp tục.")
         case "campaign_deploy_progress":
             self.campaign_status_var.set(event["message"])
             self.append_log("Triển khai", event["message"], module="campaign")
@@ -310,11 +326,9 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 f"Đã kéo: {', '.join(event['deployed'])}",
                 module="campaign",
             )
-        case "campaign_keep_winning":
-            self.campaign_status_var.set("Giữ đội vừa thắng")
-            self.append_log(
-                "Đội hình", f"Giữ đội vừa thắng cho màn {event['stage']}", module="campaign"
-            )
+        case "campaign_pinball":
+            self.campaign_status_var.set(event["message"])
+            self.append_log("Pinball", event["message"], module="campaign")
         case "campaign_formation_reused":
             self.campaign_status_var.set("Đội hình không đổi; đang thử lại")
             self.append_log(

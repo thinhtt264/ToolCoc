@@ -83,11 +83,11 @@ chiếu thanh **Đã triển khai** cùng hai nút **Triển Khai Nhanh** và **
 Kết quả hiển thị trong tab và log riêng tại `%APPDATA%\GameTool\campaign\output`.
 Tool đọc mã màn bằng ảnh mẫu và nhận diện chữ số, rồi tra đội hình trong
 `assets/campaign/formations.bin`. Tất cả đề xuất được đọc ngoại tuyến, kể cả khi mất mạng.
-Ảnh Tatari của đội hình đề xuất hiện trên ma trận 5 × 5; đưa chuột lên ô để xem tên đầy đủ.
-Muốn thay đội hình, bấm **Tùy chỉnh** trước **Start**. Khi tool nạp đội hình và tạm dừng,
-bấm ô cần đổi, tìm Tatari theo tên hoặc hệ, chọn Tatari rồi bấm **Start** lần nữa để tiếp tục.
-Nút **Dùng đề xuất** chuyển lại đội hình mặc định. Chỉnh sửa được giữ cho cùng mã màn
-trong phiên chạy hiện tại; sang màn khác sẽ nạp đội hình của màn mới.
+Bảng 5 × 5 chỉ để xem. Di chuột lên ô để xem tên Tatari hoặc mở liên kết nguồn của đội.
+Dùng **←** và **→** để chọn cả đội trong danh sách đề xuất. Khi đang chạy, lựa chọn
+được áp dụng ở lần triển khai kế tiếp nếu đội còn trong dải đề xuất và còn lượt ở ải đó.
+Tool nhận diện đội theo family và vị trí, kể cả khi thứ tự đề xuất hoặc tier thay đổi.
+
 Lần đầu vào màn xếp đội, tool bấm **Thu hồi tất cả**, lọc túi theo hệ rồi kéo đúng family Tatari
 đến ô của đội hình đề xuất. Mọi tier trong cùng family đều dùng được. Sau mỗi lượt kéo,
 tool kiểm tra cả số lượng đã triển khai lẫn ô vừa có Tatari; nếu ô khác mẫu hoặc không thể
@@ -95,16 +95,26 @@ xác nhận ô mới, tool dừng lượt triển khai và ghi chẩn đoán. Ca
 bắt đầu và cập nhật sau khi kéo được xác nhận; tiến hóa hoặc đổi sao làm ảnh thẻ đổi sẽ
 khiến cache miss và nhận diện lại. Xem [quy tắc nhận diện và kiểm tra ô kéo](docs/campaign-deployment.md).
 
-Mặc định tool xếp lại khi family hoặc ô trong đề xuất thay đổi. Bật **Giữ đội thắng đến khi thua hoặc gặp trùm**
-trước **Start** để giữ đội đủ 15 Tatari khi qua ải liền kề trong cùng chương. Chế độ **Tùy chỉnh** luôn ưu tiên
-đội do bạn chọn. Tool tự chọn cách chụp màn hình khi chạy.
+Chọn chế độ trước khi bấm **Start**. Tool lưu ngay cả thao tác chọn và bỏ chọn vào
+`%APPDATA%\GameTool\campaign\settings.json`. Nếu ghi lỗi, tool báo lỗi và khôi phục
+lựa chọn đã lưu. Bấm **Stop** hoặc chờ phiên kết thúc để đổi chế độ.
+
+- **Mặc định** — theo dõi trực tiếp từng ải. Sau ba lần thua ở cùng ải, tool đổi đội.
+- **Tự động chiến đấu · Quay lại trang Pinball để tối ưu thời gian** — khi xác nhận
+  trận đang chạy và có nút **Quay lại**, tool về Pinball theo dõi ô TV. Tool chờ mây vàng
+  ổn định hoặc mở ngay khi hiện BOSS. Khi thua, tool mở báo cáo, bấm **Thử Lại**
+  rồi đọc lại ải. Nếu đội vẫn được đề xuất liên tục, tool đổi sang đội kế tiếp còn lượt
+  và theo dõi trực tiếp đến khi qua ít nhất một ải. Nếu đã ra ngoài dải, tool xếp đội
+  theo ải mới và về Pinball sau khi tự động chiến đấu bắt đầu.
+
+Mỗi đội có tối đa ba trận thua mỗi ải, kể cả đội bạn chọn. Ví dụ khi bật Pinball
+và cả ba đội đều thua, thứ tự là A × 1 → B × 3 → C × 3 → A × 2 rồi dừng.
+Nếu chỉ có A, đội này đánh thêm hai trận sau lần thua đầu. Tool chỉ tính thua cho đội
+đã đánh, giữ số lượt khi worker thử lại trên cùng thiết bị và đặt lại khi đổi ải
+hoặc bắt đầu phiên mới. Số trận thua chỉ được giữ trong bộ nhớ.
+
 [Hướng dẫn monitor và benchmark](docs/campaign-performance.md) giải thích
 cách đọc file `performance.jsonl` được ghi khi phiên kết thúc, kể cả khi bấm **Stop**.
-
-Sau ba lần thua ở cùng ải, tool chuyển sang đội tiếp theo. Ví dụ, ải 64-67 có ba đội
-nên tool dừng sau tối đa chín trận thua. Nếu đang tùy chỉnh, tool dừng sau ba lần
-thua của đội đã chọn. Sang ải khác hoặc bấm **Start** cho lượt chạy mới sẽ đặt lại
-bộ đếm, kể cả sau khi bạn nâng cấp tài khoản. Tool không lưu số lần thua ra đĩa.
 
 Nếu đã quét và kiểm tra lại túi vẫn thiếu quân phù hợp, tool dừng ngay và liệt kê
 các Tatari chưa tìm thấy trong hộp thoại lỗi. Lỗi kỹ thuật khi đọc túi hoặc kéo quân

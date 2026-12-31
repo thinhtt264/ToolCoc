@@ -381,6 +381,19 @@ class DesktopSettings:
 
 
 @dataclass(frozen=True)
+class CampaignSettings:
+    return_to_pinball: bool = False
+
+    @classmethod
+    def load(cls, path: Path) -> CampaignSettings:
+        try:
+            values = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cls()
+        return cls(isinstance(values, dict) and values.get("return_to_pinball") is True)
+
+
+@dataclass(frozen=True)
 class FishingSettings:
     bait_stop_at: int | None = None
 
@@ -526,7 +539,7 @@ def load_settings(path: Path, default_interval_ms: int = 5000) -> DesktopSetting
         return DesktopSettings(session_interval_ms=default_interval_ms)
 
 
-def save_settings(path: Path, settings: DesktopSettings | FishingSettings) -> None:
+def save_settings(path: Path, settings: DesktopSettings | FishingSettings | CampaignSettings) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(asdict(settings)), encoding="utf-8")

@@ -2,7 +2,6 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from queue import Queue
-from threading import Event
 from types import SimpleNamespace
 
 import cv2
@@ -13,22 +12,7 @@ from gametool.desktop.session import DesktopControl
 from gametool.features.campaign.deployment.direct import formation_signature
 from gametool.features.campaign.formations import FormationLookup, resolve_campaign_positions
 from gametool.features.campaign.selection import CampaignFormationSelection
-from gametool.tatari_assets import TatariCatalog
 from gametool.ui.app import GameToolWindow
-
-
-def _confirm_each_manual_prompt(window, monkeypatch):
-    window._campaign_resume = Event()
-    publish = window.messages.put
-
-    def confirm(message):
-        if message["event"] == "campaign_manual_ready":
-            if window._campaign_resume.is_set():
-                pytest.fail("Previous manual confirmation must be cleared")
-            window._campaign_resume.set()
-        publish(message)
-
-    monkeypatch.setattr(window.messages, "put", confirm)
 
 
 @pytest.mark.parametrize("saved", [True, False])
@@ -49,17 +33,16 @@ def test_campaign_gui_consumes_monitor_silently_and_still_shows_progress(saved):
 
 
 @pytest.mark.parametrize(
-    ("count", "manual", "errors", "expected_battles"),
+    ("count", "errors", "expected_battles"),
     [
-        (15, False, (), 3),
-        (14, False, (), 0),
-        (None, False, (), 0),
-        (15, True, (), 0),
-        (15, False, ("Source unavailable",), 0),
+        (15, (), 3),
+        (14, (), 0),
+        (None, (), 0),
+        (15, ("Source unavailable",), 0),
     ],
 )
 def test_campaign_uses_full_existing_lineup_when_recommendation_is_missing(
-    tmp_path, monkeypatch, count, manual, errors, expected_battles
+    tmp_path, monkeypatch, count, errors, expected_battles
 ):
     from gametool.features.campaign import runner
     from gametool.features.campaign.deployment.recall import CampaignDeploymentCountReader
@@ -75,7 +58,6 @@ def test_campaign_uses_full_existing_lineup_when_recommendation_is_missing(
     battles = 0
     events = []
     editor = CampaignFormationSelection()
-    editor.manual_enabled = manual
     detector = CampaignHomeDetector(assets / "campaign/home_reference.png")
     count_reader = CampaignDeploymentCountReader(assets)
     assert count_reader.read(image) == 15
@@ -152,17 +134,16 @@ def test_campaign_uses_full_existing_lineup_when_recommendation_is_missing(
 
 
 @pytest.mark.parametrize(
-    ("formation_changes", "manual", "platform", "queue_team"),
+    ("formation_changes", "platform", "queue_team"),
     [
-        (False, False, "darwin", False),
-        (True, False, "darwin", False),
-        (False, True, "darwin", False),
-        (False, False, "win32", False),
-        (False, False, "win32", True),
+        (False, "darwin", False),
+        (True, "darwin", False),
+        (False, "win32", False),
+        (False, "win32", True),
     ],
 )
 def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss(
-    tmp_path, monkeypatch, formation_changes, manual, platform, queue_team
+    tmp_path, monkeypatch, formation_changes, platform, queue_team
 ):
     from gametool.features.campaign import runner as gui
 
@@ -178,11 +159,6 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
     window.messages = Queue()
     window.campaign_control = DesktopControl()
     editor = window._campaign_editor = CampaignFormationSelection()
-    if manual:
-        editor.load("35-35", first)
-        editor.manual_enabled = True
-        editor.set_cell(3, 1, TatariCatalog(assets).get("Manteeny", 1))
-        _confirm_each_manual_prompt(window, monkeypatch)
     phase = ["deployment"]
     losses = [0]
     rebuilt = []
@@ -288,8 +264,6 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
     assert card_cache_roots == [tmp_path / "campaign/card_cache"]
     assert len(rebuilt) == (2 if formation_changes or queue_team else 1)
     assert len(battles) == 2
-    if manual:
-        assert rebuilt[0].formation.board[2][0].name == "Manteeny"
     events = [item["event"] for item in window.messages.queue]
     assert "campaign_deploy" in events
     assert not (tmp_path / "campaign/output/deployment_frames").exists()
@@ -313,15 +287,15 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
 
 
 @pytest.mark.parametrize(
-    "destination, queue_team, keep_winning, expected_variant",
+    "destination, queue_team, expected_variant",
     [
-        ("35-40", False, False, 0),
-        ("35-36", True, True, 1),
-        ("35-40", True, False, 0),
+        ("35-40", False, 0),
+        ("35-36", True, 1),
+        ("35-40", True, 0),
     ],
 )
 def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(
-    tmp_path, monkeypatch, destination, queue_team, keep_winning, expected_variant
+    tmp_path, monkeypatch, destination, queue_team, expected_variant
 ):
     from gametool.features.campaign import runner as gui
 
@@ -335,7 +309,6 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(
     window.messages = Queue()
     window.campaign_control = DesktopControl()
     editor = window._campaign_editor = CampaignFormationSelection()
-    editor.keep_winning = keep_winning
     phase = ["deployment"]
     stage = ["35-35"]
     deployed = []
@@ -415,11 +388,11 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(
 
 
 @pytest.mark.parametrize(
-    "manual, fail_once, start_variant",
-    [(False, False, 0), (True, False, 0), (False, True, 0), (False, False, 1)],
+    "fail_once, start_variant, pinball_teams",
+    [(False, 0, 0), (True, 0, 0), (False, 1, 0), (True, 0, 3), (False, 1, 3), (False, 0, 1)],
 )
 def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
-    tmp_path, monkeypatch, manual, fail_once, start_variant
+    tmp_path, monkeypatch, fail_once, start_variant, pinball_teams
 ):
     from gametool.features.campaign import runner as gui
 
@@ -434,12 +407,17 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     from gametool.features.campaign.formations import BundledFormationProvider
     provider = BundledFormationProvider(assets)
 
+    pinball = pinball_teams > 0
+
     def load(stage, variant=0):
-        return FormationLookup(provider.get(35, 36, variant), "local", ())
+        formation = provider.get(35, 36, variant)
+        if pinball:
+            formation = replace(formation, variants=pinball_teams)
+        return FormationLookup(formation, "local", ())
 
     total = load("35-36").variants
-    assert total >= 3
-    expected = 3 if manual else 3 * total
+    assert total >= 1
+    expected = 3 * total
 
     def deploy(frame, lookup, *args, **kwargs):
         nonlocal fail_once
@@ -458,10 +436,10 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     window.messages = Queue()
     window.campaign_control = DesktopControl()
     window._campaign_editor = CampaignFormationSelection()
-    window._campaign_editor.manual_enabled = manual
+    window._campaign_pinball_run = pinball
+    monkeypatch.setattr(window.campaign_control.stop_event, "wait", lambda seconds: False)
     if start_variant:
         window._campaign_editor.load("35-36", load("35-36", start_variant), start_variant)
-    _confirm_each_manual_prompt(window, monkeypatch)
 
     class Source:
         raw_width = 1080
@@ -492,11 +470,20 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
 
     def start_battle(*args):
         assert len(battles) < expected
-        battles.append(True)
+        battles.append(window._campaign_editor.variant_for("35-36"))
+        if pinball and total == 3 and len(battles) == 5:
+            # The second team is now exhausted. A late GUI request cannot revive it.
+            spent = (start_variant + 1) % total
+            window._campaign_editor.select("35-36", load("35-36", spent), spent, defer=True)
         phase[0] = "defeat"
         return SimpleNamespace(frame=defeat, started=True)
 
     runtime = SimpleNamespace(
+        pinball=SimpleNamespace(
+            gift_popup=lambda *args: (False, None),
+            television=lambda image: None,
+            report_retry=lambda image: None,
+        ),
         home=SimpleNamespace(
             deployment_bar_visible=lambda image: image is deployment.image,
             detect=lambda image: 0.99 if image is deployment.image else None,
@@ -537,15 +524,24 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
         "campaign_retry", "campaign_formation_reused", "campaign_battle"
     }
     retry = [event for event in events if event["event"] == "campaign_retry"]
-    assert [event["losses"] for event in retry] == [1, 2, 3] * (expected // 3)
-    assert [e["reason"] for e in retry] == (
-        ["retry", "retry", "rotate"] * (expected // 3 - 1) + ["retry", "retry", "loss_limit"]
-    )
+    if pinball and total > 1:
+        assert [event["losses"] for event in retry] == [1] + [1, 2, 3] * (total - 1) + [2, 3]
+        assert retry[0]["reason"] == "rotate"
+        assert retry[-1]["reason"] == "loss_limit"
+    else:
+        assert [event["losses"] for event in retry] == [1, 2, 3] * total
+        assert [e["reason"] for e in retry] == (
+            ["retry", "retry", "rotate"] * (total - 1) + ["retry", "retry", "loss_limit"]
+        )
     assert not fail_once
-    assert sum(e["event"] == "campaign_manual_ready" for e in events) == (3 if manual else 0)
     assert len(battles) == expected
     assert len(taps) == expected + 1
     order = [(start_variant + i) % total for i in range(expected // 3)]
+    expected_order = [i for i in order for _ in range(3)]
+    if pinball and total > 1:
+        expected_order = [start_variant, *expected_order[3:], start_variant, start_variant]
+        order.append(start_variant)
+    assert battles == expected_order
     assert rebuilt == [formation_signature(load("35-36", i)) for i in order]
     assert old.read_text() == original
 

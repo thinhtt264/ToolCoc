@@ -11,7 +11,9 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 
 ## Kiểm tra trước khi hoàn tất
 
-Trước khi báo một task đã hoàn tất, AI agent phải chạy tại máy làm việc và đạt tất cả lệnh sau:
+Khi yêu cầu chỉ là thảo luận, khảo sát, lập hoặc sửa kế hoạch, viết hoặc sửa tài liệu, không tự chạy toàn bộ test, lint hay typecheck. Chỉ kiểm tra nội dung liên quan hoặc chạy lệnh người dùng yêu cầu. Xét phạm vi công việc hiện tại, kể cả khi working tree có sẵn thay đổi từ việc khác.
+
+Nếu công việc có thay đổi mã, kiểm thử, cấu hình chạy, quy trình build hoặc tài nguyên ứng dụng, kể cả khi kèm sửa tài liệu hay kế hoạch, AI agent phải chạy và đạt cả ba lệnh sau trên máy làm việc trước khi báo hoàn tất.
 
 ```bash
 rtk bun run test
@@ -19,7 +21,7 @@ rtk bun run lint
 rtk bun run typecheck
 ```
 
-Chỉ báo "done" khi mọi lệnh trả về mã 0. Nếu môi trường không chạy được một lệnh, nêu rõ lệnh và lý do; không được báo kiểm tra đã pass. GitHub Actions build không chạy hoặc cài các gói chỉ phục vụ kiểm thử.
+Khi áp dụng ba lệnh trên, chỉ báo hoàn tất khi cả ba trả về mã 0. Nếu môi trường không chạy được một lệnh, nêu rõ lệnh và lý do. Không báo kiểm tra đã đạt khi chưa có kết quả. GitHub Actions build không chạy hoặc cài các gói chỉ phục vụ kiểm thử.
 
 ## Debug bằng log khung hình
 

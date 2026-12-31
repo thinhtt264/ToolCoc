@@ -1,31 +1,31 @@
-"""Stage-scoped campaign formation edits shared by the GUI and worker."""
+"""Stage-scoped campaign team choices shared by the GUI and worker."""
 
 from __future__ import annotations
 
-from dataclasses import replace
 from threading import RLock
 from typing import TYPE_CHECKING
 
-from gametool.features.campaign.formations import CampaignMatrix, FormationLookup
-from gametool.tatari_assets import TatariReference
+from gametool.features.campaign.deployment.direct import formation_signature
+from gametool.features.campaign.formations import FormationLookup
+from gametool.features.campaign.retry import Signature
 
 if TYPE_CHECKING:
     from gametool.features.campaign.runtime import CampaignRuntime
 
 
 def _matching_variant(
-    runtime: CampaignRuntime, code: str, board: CampaignMatrix, preferred: int
+    runtime: CampaignRuntime, code: str, board: Signature, preferred: int
 ) -> tuple[int, FormationLookup] | None:
     first = runtime.formation(code)
     for index in sorted(range(first.variants), key=lambda i: i != preferred):
         lookup = runtime.formation(code, index) if index else first
-        if lookup.formation is not None and lookup.formation.board == board:
+        if lookup.formation is not None and formation_signature(lookup) == board:
             return index, lookup
     return None
 
 
-def _match_in_range(
-    runtime: CampaignRuntime, previous: str, stage: str, board: CampaignMatrix, variant: int
+def match_in_range(
+    runtime: CampaignRuntime, previous: str, stage: str, board: Signature, variant: int
 ) -> tuple[int, FormationLookup] | None:
     chapter, start = map(int, previous.split("-"))
     next_chapter, end = map(int, stage.split("-"))
@@ -41,36 +41,19 @@ def _match_in_range(
 class CampaignFormationSelection:
     def __init__(self) -> None:
         self._lock = RLock()
-        self._manual_enabled = False
-        self.keep_winning = False
         self._stage: str | None = None
         self._recommended: FormationLookup | None = None
         self._variant = 0
         self._pending: tuple[int, FormationLookup] | None = None
         self._user_selected = False
-        self._boards: dict[int, CampaignMatrix] = {}
 
-    @property
-    def manual_enabled(self) -> bool:
+    def reset(self) -> None:
         with self._lock:
-            return self._manual_enabled
-
-    @manual_enabled.setter
-    def manual_enabled(self, enabled: bool) -> None:
-        with self._lock:
-            self._manual_enabled = enabled
-
-    def can_keep_winning(
-        self, previous: str | None, chapter: int, stage: int, *, defeat: bool, boss: bool
-    ) -> bool:
-        return (
-            self.keep_winning
-            and not self.manual_enabled
-            and not defeat
-            and not boss
-            and stage > 1
-            and previous == f"{chapter}-{stage - 1}"
-        )
+            self._stage = None
+            self._pending = None
+            self._recommended = None
+            self._variant = 0
+            self._user_selected = False
 
     @property
     def stage(self) -> str | None:
@@ -104,19 +87,35 @@ class CampaignFormationSelection:
                 variant, lookup = self._pending
                 self.select(self._stage, lookup, variant, defer=False)
 
-    def begin_turn(self, stage: str, runtime: CampaignRuntime) -> bool:
+    def begin_turn(
+        self, stage: str, runtime: CampaignRuntime, *, rotate_after: int | None = None
+    ) -> bool:
         """Freeze the next deployment and report whether a user choice takes priority."""
         with self._lock:
+            queued = self._pending is not None
             self.apply_pending()
             previous = self._recommended.formation if self._recommended else None
-            if self._user_selected and self._stage and previous:
-                match = _match_in_range(runtime, self._stage, stage, previous.board, self._variant)
+            if (
+                self._user_selected
+                and self._stage
+                and previous
+                and (queued or rotate_after is None)
+            ):
+                match = match_in_range(
+                    runtime,
+                    self._stage,
+                    stage,
+                    formation_signature(self.active_lookup()),
+                    self._variant,
+                )
                 if match is not None:
                     index, lookup = match
                     self.load(stage, lookup, index)
                     self._user_selected = True
                     return True
             variant = self._variant if stage == self._stage and not self._user_selected else 0
+            if rotate_after is not None:
+                variant = (rotate_after + 1) % max(1, runtime.formation(stage).variants)
             lookup = runtime.formation(stage, variant) if variant else runtime.formation(stage)
             self.load(stage, lookup, variant)
             return False
@@ -124,7 +123,6 @@ class CampaignFormationSelection:
     def load(self, stage: str, lookup: FormationLookup, variant: int = 0) -> None:
         with self._lock:
             if stage != self._stage or lookup.formation is None:
-                self._boards.clear()
                 self._pending = None
             self._user_selected = False
             self._stage = stage
@@ -135,40 +133,10 @@ class CampaignFormationSelection:
         with self._lock:
             if self._pending is None:
                 return self.active_lookup()
-            variant, lookup = self._pending
-            return self._edited_lookup(variant, lookup)
+            return self._pending[1]
 
     def active_lookup(self) -> FormationLookup:
         with self._lock:
             if self._recommended is None:
                 raise RuntimeError("Campaign formation has not been loaded")
-            return self._edited_lookup(self._variant, self._recommended)
-
-    def _edited_lookup(self, variant: int, lookup: FormationLookup) -> FormationLookup:
-        board = self._boards.get(variant)
-        if not self._manual_enabled or board is None or lookup.formation is None:
-            return lookup
-        return replace(lookup, formation=replace(lookup.formation, board=board))
-
-    def set_cell(self, row: int, column: int, tatari: TatariReference | None) -> None:
-        with self._lock:
-            if not self._manual_enabled:
-                raise RuntimeError("Enable manual mode before editing the formation")
-            if self._recommended is None or self._recommended.formation is None:
-                raise RuntimeError("Campaign formation has not been loaded")
-            if not 1 <= row <= 5 or not 1 <= column <= 5:
-                raise ValueError("Campaign cell is outside the 5 × 5 board")
-            current_board = self._boards.get(self._variant, self._recommended.formation.board)
-            board = [list(cells) for cells in current_board]
-            if tatari is not None:
-                for current in board:
-                    for index, existing in enumerate(current):
-                        if (
-                            existing is not None
-                            and existing.family.casefold() == tatari.family.casefold()
-                        ):
-                            current[index] = None
-            board[row - 1][column - 1] = tatari
-            if sum(unit is not None for cells in board for unit in cells) > 15:
-                raise ValueError("Campaign formation cannot contain more than 15 Tatari")
-            self._boards[self._variant] = tuple(tuple(cells) for cells in board)
+            return self._recommended

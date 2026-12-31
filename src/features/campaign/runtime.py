@@ -23,6 +23,7 @@ from gametool.features.campaign.formations import (
     FormationLookup,
     resolve_campaign_positions,
 )
+from gametool.features.campaign.pinball_vision import PinballDetector
 from gametool.features.campaign.vision import (
     CampaignAutoBattleDetector,
     CampaignBossEntryDetector,
@@ -68,6 +69,7 @@ class CampaignRuntime:
         self.auto_battle = CampaignAutoBattleDetector(
             asset_root / "campaign/auto_battle_x4.png"
         )
+        self.pinball = PinballDetector(asset_root)
         self.boss = CampaignBossEntryDetector(asset_root / "campaign/boss_button.png")
         self.continue_button = CampaignContinueDetector(asset_root / "campaign/continue_button.png")
         self.retry_button = CampaignRetryDetector(asset_root / "campaign/retry_button.png")

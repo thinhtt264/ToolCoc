@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 
 
 def poll(self: GameToolWindow) -> None:
+    if not self._update_blocked and self._starts_blocked():
+        updates.block_sessions(self)
+        self.update_button.configure(state="disabled", text="Cần mở lại GameTool")
     try:
         while True:
             event = self.messages.get_nowait()
@@ -27,6 +30,8 @@ def poll(self: GameToolWindow) -> None:
             ):
                 if handle(self, event):
                     break
+            if getattr(self, "_restarting", False):
+                return
     except queue.Empty:
         pass
     self._apply_update()
@@ -112,10 +117,8 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 self.rally_stop_button.configure(state="disabled")
             if hasattr(self, "campaign_stop_button"):
                 self.campaign_stop_button.configure(state="disabled")
-                self.campaign_start_button.configure(text="Start")
-            if hasattr(self, "campaign_customize_button"):
-                campaign.set_editable(self, True)
-            self._campaign_waiting_for_edit = False
+            if hasattr(self, "campaign_pinball_button"):
+                campaign.finish_session(self)
             if self._clear_after_stop:
                 self._clear_after_stop = False
                 self._clear_logs_now()

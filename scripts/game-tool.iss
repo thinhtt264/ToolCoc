@@ -40,7 +40,7 @@ Name: "{autodesktop}\GameTool"; Filename: "{app}\GameTool.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\GameTool.exe"; Description: "Mở GameTool"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\GameTool.exe"; Flags: nowait; Check: IsUpdaterInstall
+Filename: "{app}\GameTool.exe"; Parameters: "--after-update"; Flags: nowait; Check: IsUpdaterInstall
 
 [Code]
 function InitializeSetup: Boolean;

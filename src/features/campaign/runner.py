@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -44,6 +43,7 @@ from gametool.features.campaign.deployment.direct import (
 )
 from gametool.features.campaign.frame_log import CampaignFrameLog
 from gametool.features.campaign.metrics import CampaignMetrics, active_metrics, measure
+from gametool.features.campaign.pinball import PinballSession
 from gametool.features.campaign.retry import CampaignLossTracker, retry_if_defeated
 from gametool.features.campaign.runtime import CampaignRuntimeCache
 from gametool.features.campaign.selection import CampaignFormationSelection
@@ -56,18 +56,20 @@ def run_campaign(
     *,
     cache: CampaignRuntimeCache | None = None,
     editor: CampaignFormationSelection | None = None,
-    resume: threading.Event | None = None,
+    return_to_pinball: bool = False,
     device: tuple[Path, str, str] | None = None,
     output: Path | None = None,
     retry_after_error: bool = True,
     _metrics: CampaignMetrics | None = None,
     _tracker: CampaignLossTracker | None = None,
+    _pinball: PinballSession | None = None,
 ) -> None:
     output = output or data_root() / "campaign/output"
     metrics = _metrics or CampaignMetrics(output)
     token = active_metrics.set(metrics)
     runtime = None
     loss_tracker = _tracker
+    pinball = _pinball
     last_frame = None
     frame_log: CampaignFrameLog | None = None
 
@@ -115,11 +117,16 @@ def run_campaign(
             if hasattr(card_cache, "persistent"):
                 card_cache.persistent = False
                 card_cache.samples.clear()
-        measure("session", mode="auto", build=build)
+        measure("session", mode="pinball" if return_to_pinball else "auto", build=build)
         detector = runtime.home
         stage_reader = runtime.stage
         if loss_tracker is None or loss_tracker.serial != serial:
+            if loss_tracker is not None and editor is not None:
+                editor.reset()
             loss_tracker = CampaignLossTracker(serial)
+            pinball = PinballSession(loss_tracker) if return_to_pinball else None
+        if pinball:
+            pinball.last_index = -1  # Frame indices restart with the capture source.
         source.start()
         try:
             capture_deadline = time.monotonic() + 10
@@ -142,12 +149,12 @@ def run_campaign(
             last_started_stage: str | None = None
             deployed_signature: tuple[tuple[int, int, str], ...] | None = None
             after_defeat = False
-            boss_pending = False
-            pending_losses: int | None = None
             while not control.stop_event.is_set():
                 frame = capture.latest()
                 if frame is None:
                     if time.monotonic() >= capture_deadline:
+                        if pinball:
+                            raise RuntimeError("Không nhận được khung hình mới từ LDPlayer")
                         break
                     control.stop_event.wait(0.05)
                     continue
@@ -157,6 +164,12 @@ def run_campaign(
                 size = framebuffer_size or (source.raw_width, source.raw_height)
                 profile = check_resolution(*size, density)
                 now = time.monotonic()
+                if pinball and pinball.step(frame, now, runtime, hints, controller, emit):
+                    if pinball.last_tv is not None:
+                        battle_started_at = None
+                        transition_deadline = None
+                    control.stop_event.wait(0.5)
+                    continue
                 unlock = getattr(runtime, "unlock", None)
                 reward_received = (
                     unlock.reward_received(frame.image) if unlock is not None else False
@@ -292,6 +305,7 @@ def run_campaign(
                     home_point = (
                         game_home_battle.detect(frame.image)
                         if game_home_battle is not None
+                        and not (pinball and pinball.protect_home)
                         and (
                             battle_started_at is None
                             or (
@@ -301,6 +315,8 @@ def run_campaign(
                         )
                         else None
                     )
+                    if pinball:
+                        home_point = pinball.confirm_home(home_point, now)
                     if home_point is None:
                         game_home_clicked = False
                     elif not game_home_clicked:
@@ -314,7 +330,7 @@ def run_campaign(
                     if observed_stage is not None:
                         observed = f"{observed_stage[0]}-{observed_stage[1]}"
                         battle_stage = observed
-                    retry = retry_if_defeated(
+                    retry = None if pinball else retry_if_defeated(
                         frame,
                         capture,
                         controller,
@@ -346,7 +362,7 @@ def run_campaign(
                             return
                         battle_stage = retry.stage
                         after_defeat = True
-                        pending_losses = loss_tracker.defeated(retry.stage)
+                        loss_tracker.defeated(retry.stage)
                         transition_deadline = time.monotonic() + 60
                         continue
                     continue_point = runtime.continue_button.detect(frame.image)
@@ -431,7 +447,6 @@ def run_campaign(
                         else:
                             controller.tap(boss_point)
                         battle_started_at = None
-                        boss_pending = True
                         boss_click_attempts += 1
                         boss_clicked_at = now
                         emit(
@@ -533,24 +548,30 @@ def run_campaign(
                     loading = time.perf_counter()
                     if editor is None:
                         editor = CampaignFormationSelection()
-                    if code != loss_tracker.stage:
-                        pending_losses = None
+                    if pinball:
+                        after_defeat = pinball.tracker.awaiting_retry or after_defeat
+                        pinball.deployment(code, runtime)
                     loss_tracker.enter(code)
+                    pending_losses = loss_tracker.pending_losses
+                    after_defeat = after_defeat or pending_losses is not None
                     previous_variant = editor.variant_for(code)
-                    user_selected = editor.begin_turn(code, runtime)
+                    editor.begin_turn(code, runtime, rotate_after=loss_tracker.rotate_after)
+                    loss_tracker.rotate_after = None
                     variant = editor.variant_for(code)
                     lookup = editor.active_lookup()
                     checked = 0
                     while True:
                         selected = formation_signature(lookup) if lookup.formation else None
-                        if lookup.errors or loss_tracker.count(selected) < 3:
+                        if lookup.errors and lookup.formation is None:
+                            break
+                        if loss_tracker.count(selected) < 3:
                             break
                         checked += 1
-                        if editor.manual_enabled or checked >= lookup.variants:
+                        if checked >= lookup.variants:
                             emit({
                                 "event": "campaign_retry", "stage": code, "losses": 3,
                                 "reason": "loss_limit",
-                                "variants": 1 if editor.manual_enabled else lookup.variants,
+                                "variants": lookup.variants,
                             })
                             return
                         variant = (variant + 1) % lookup.variants
@@ -567,12 +588,11 @@ def run_campaign(
                             "event": "campaign_retry", "stage": code, "losses": pending_losses,
                             "reason": reason, "variant": variant + 1, "variants": lookup.variants,
                         })
-                        pending_losses = None
+                        loss_tracker.pending_losses = None
                     measure("formation", loading, found=lookup.formation is not None)
                     formation = lookup.formation
                     if formation is None and (
-                        editor.manual_enabled
-                        or lookup.errors
+                        lookup.errors
                         or (last_started_stage == code and not after_defeat)
                         or runtime.count.read(frame.image) != 15
                     ):
@@ -605,19 +625,8 @@ def run_campaign(
                                 ],
                             }
                         )
-                    if editor.manual_enabled:
-                        if resume is None:
-                            resume = threading.Event()
-                        resume.clear()
-                        emit({"event": "campaign_manual_ready", "stage": code})
-                        while not control.stop_event.is_set():
-                            if resume.wait(0.1):
-                                break
-                        if control.stop_event.is_set():
-                            emit({"event": "stopped"})
-                            return
                     if frame.timestamp:
-                        # Manual editing can outlive the source frame.
+                        # A stage can change while resolving the recommended team.
                         latest = capture.latest()
                         if (
                             latest is None
@@ -627,35 +636,10 @@ def run_campaign(
                             measure("rescan", reason="stage_changed")
                             continue
                         frame = latest
-                    lookup = editor.active_lookup()
-                    variant = editor.variant_for(code)
-                    signature = formation_signature(lookup) if formation is not None else None
-                    if loss_tracker.count(signature) >= 3:
-                        # Manual edits may select a previously exhausted team.
-                        emit({
-                            "event": "campaign_retry", "stage": code,
-                            "losses": 3, "reason": "loss_limit",
-                        })
-                        return
+                    signature = selected
                     if signature is None:
                         deployed_signature = None
                         emit({"event": "campaign_existing_lineup", "stage": code})
-                    elif (
-                        deployed_signature is not None
-                        and not user_selected
-                        and len(deployed_signature) == 15
-                        and len(signature) == 15
-                        and editor.can_keep_winning(
-                            last_started_stage,
-                            chapter,
-                            stage,
-                            defeat=after_defeat,
-                            boss=boss_pending,
-                        )
-                        and runtime.count.read(frame.image) == 15
-                    ):
-                        emit({"event": "campaign_keep_winning", "stage": code})
-                        measure("keep_winning")
                     elif should_rebuild_formation(deployed_signature, signature):
                         emit(
                             {
@@ -730,7 +714,6 @@ def run_campaign(
                             }
                         )
                     after_defeat = False
-                    boss_pending = False
                     if control.stop_event.is_set():
                         emit({"event": "stopped"})
                         return
@@ -755,6 +738,8 @@ def run_campaign(
                     measure("battle_start", starting, started_battle=battle.started)
                     if battle.started:
                         loss_tracker.started(deployed_signature)
+                        if pinball:
+                            pinball.protect_home = True
                     last_frame = battle.frame
                     battle_frame = output / "battle_after.png"
                     output.mkdir(parents=True, exist_ok=True)
@@ -817,9 +802,7 @@ def run_campaign(
                 pass
         if isinstance(error, MissingTatariError):
             metrics.outcome = "error"
-            team = "Đội tùy chỉnh" if editor and editor.manual_enabled else (
-                f"Đội {variant + 1}/{lookup.variants}"
-            )
+            team = f"Đội {variant + 1}/{lookup.variants}"
             emit({
                 "event": "campaign_missing_tatari",
                 "stage": code,
@@ -850,7 +833,8 @@ def run_campaign(
                 publish,
                 cache=cache,
                 editor=editor,
-                resume=resume,
+                return_to_pinball=return_to_pinball,
+                _pinball=pinball,
                 device=device,
                 output=output,
                 retry_after_error=False,

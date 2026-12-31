@@ -16,7 +16,6 @@ from gametool.desktop.session import (
 )
 from gametool.features.campaign.metrics import CampaignMetrics
 from gametool.observability import track_module_started
-from gametool.ui.tabs.campaign import tab as campaign
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -47,7 +46,14 @@ def active_status(self: GameToolWindow) -> tk.StringVar:
     return self.status_var
 
 
+def starts_blocked(self: GameToolWindow) -> bool:
+    lock = getattr(self, "_update_lock", None)
+    return bool(getattr(self, "_update_blocked", False) or (lock is not None and lock.active()))
+
+
 def set_start_buttons(self: GameToolWindow, state: str) -> None:
+    if starts_blocked(self):
+        state = "disabled"
     if hasattr(self, "treasure_button"):
         if self._treasure_tracking():
             state = "disabled"
@@ -71,11 +77,7 @@ def stop(self: GameToolWindow) -> None:
         stop_button = self.rally_stop_button
     elif module == "campaign":
         stop_button = self.campaign_stop_button
-        if getattr(self, "_campaign_waiting_for_edit", False):
-            campaign.set_editable(self, False)
-            self._campaign_resume.set()
-            self._campaign_waiting_for_edit = False
-            self.campaign_start_button.configure(text="Start", state="disabled")
+        self.campaign_pinball_button.configure(state="normal")
     else:
         stop_button = self.stop_button
     stop_button.configure(state="disabled")
@@ -86,6 +88,8 @@ def stop(self: GameToolWindow) -> None:
 def start_checked_worker(
     self: GameToolWindow, target: Callable[[], None], name: str, stop_event: threading.Event
 ) -> None:
+    if starts_blocked(self):
+        return
     module = getattr(self, "active_module", None)
     selected = getattr(self, "ldplayer_target", None)
 
@@ -111,7 +115,7 @@ def start_checked_worker(
             )
             finish_preflight("preflight_error")
             return
-        if stop_event.is_set():
+        if stop_event.is_set() or starts_blocked(self):
             self.messages.put({"event": "stopped"})
             finish_preflight("stopped")
             return

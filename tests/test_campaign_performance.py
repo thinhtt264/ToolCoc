@@ -14,7 +14,6 @@ from gametool.features.campaign.deployment.deploy import _identify_roster_card
 from gametool.features.campaign.deployment.direct import DragTiming, _fresh
 from gametool.features.campaign.metrics import CampaignMetrics, active_metrics
 from gametool.features.campaign.runtime import CampaignRuntime
-from gametool.features.campaign.selection import CampaignFormationSelection
 from gametool.features.campaign.transitions import TransitionHints
 from gametool.vision.templates import FrameNormalizer
 
@@ -360,20 +359,6 @@ def test_hint_is_ephemeral_pid_scoped_and_does_not_log_payload(tmp_path):
             assert len({json.loads(row)["run"] for row in path.read_text().splitlines()}) == 1
     finally:
         active_metrics.reset(token)
-
-
-def test_keep_winning_is_opt_in_and_requires_consecutive_stages():
-    editor = CampaignFormationSelection()
-
-    def allowed(previous="35-35", defeat=False, boss=False):
-        return editor.can_keep_winning(previous, 35, 36, defeat=defeat, boss=boss)
-
-    assert not allowed()
-    editor.keep_winning = True
-    assert allowed()
-    assert not any((allowed("35-36"), allowed("34-35"), allowed(defeat=True), allowed(boss=True)))
-    editor.manual_enabled = True
-    assert not allowed()
 
 
 def test_stage_changes_during_lookup_prevent_deployment(tmp_path, monkeypatch, runtime):

@@ -16,6 +16,7 @@ from typing import Any, Literal, cast
 
 from gametool import __version__
 from gametool.desktop.session import (
+    CampaignSettings,
     DesktopControl,
     FishingSettings,
     LdWindow,
@@ -35,10 +36,9 @@ from gametool.features.fishing import session as fishing_session
 from gametool.features.rally import session as rally_session
 from gametool.features.rally.runner import RallyProgress
 from gametool.observability import finish_usage_session, start_usage_session
-from gametool.tatari_assets import TatariCatalog
 from gametool.ui import donate, event_pump, session, updates
 from gametool.ui.tabs import artifact_adventure, fishing, rally, treasure_hunt
-from gametool.ui.tabs.campaign import formation_editor
+from gametool.ui.tabs.campaign import formation_view
 from gametool.ui.tabs.campaign import tab as campaign
 from gametool.ui.widgets import (
     RoundedButton,
@@ -48,23 +48,26 @@ from gametool.ui.widgets import (
 from gametool.updater import AssetsInstaller, JsonStateStore
 from gametool.updater.http import fetch_manifest
 from gametool.updater.service import UpdateService
-from gametool.updater.startup import run_startup_gate
+from gametool.updater.startup import UpdateInProgress, run_startup_gate
 from gametool.updater.trusted_keys import PUBLIC_KEYS
+from gametool.updater.windows_installer import UpdateLock
 
 
 class GameToolWindow:
+    _update_blocked = False
+    _update_in_progress = False
+    _update_lock: UpdateLock | None = None
     _donate_cat_image: tk.PhotoImage
     _donate_qr_image: tk.PhotoImage
 
     _start_checked_worker = session.start_checked_worker
+    _starts_blocked = session.starts_blocked
     _show_initial_donate_popup = donate._show_initial_donate_popup
     show_donate_popup = donate.show_donate_popup
     poll = event_pump.poll
-    _open_campaign_source = formation_editor._open_campaign_source
-    _render_campaign_board = formation_editor._render_campaign_board
-    _show_campaign_cell = formation_editor._show_campaign_cell
-    _toggle_campaign_manual = formation_editor._toggle_campaign_manual
-    _choose_campaign_cell = formation_editor._choose_campaign_cell
+    _open_campaign_source = formation_view._open_campaign_source
+    _render_campaign_board = formation_view._render_campaign_board
+    _show_campaign_cell = formation_view._show_campaign_cell
     _active_control = session.active_control
     _active_status = session.active_status
     _set_start_buttons = session.set_start_buttons
@@ -97,15 +100,15 @@ class GameToolWindow:
     campaign_start_button: ttk.Button
     campaign_stop_button: ttk.Button
     treasure_button: ttk.Button
-    campaign_customize_button: ttk.Button
+    campaign_pinball_button: ttk.Checkbutton
     campaign_variant_buttons: list[ttk.Button]
-    campaign_keep_winning: tk.BooleanVar
+    campaign_return_to_pinball: tk.BooleanVar
     campaign_status_var: tk.StringVar
     campaign_stage_var: tk.StringVar
     campaign_source_var: tk.StringVar
     _campaign_source_url: str
     campaign_source_label: ttk.Label
-    campaign_cells: list[list[ttk.Button]]
+    campaign_cells: list[list[ttk.Label]]
     campaign_hover_var: tk.StringVar
     campaign_log: ttk.Treeview
 
@@ -128,14 +131,14 @@ class GameToolWindow:
         )
         self.campaign_control = DesktopControl()
         self.campaign_runtime_cache = CampaignRuntimeCache(resource_root() / "assets")
-        self._campaign_warm_started = False
+        self._campaign_preload: threading.Thread | None = None
         self._campaign_editor = CampaignFormationSelection()
-        self._campaign_resume = threading.Event()
-        self._campaign_waiting_for_edit = False
+        self._campaign_settings_path = data_root() / "campaign/settings.json"
+        self._campaign_settings = CampaignSettings.load(self._campaign_settings_path)
+        self._campaign_pinball_run = False
         self._campaign_wait_notice_logged = False
         self._campaign_portrait_size = 36
         self._campaign_images: dict[Path, tk.PhotoImage] = {}
-        self._campaign_catalog: TatariCatalog | None = None
         fishing_settings = FishingSettings.load(data_root() / "fishing/settings.json")
         self.fishing_control = DesktopControl(
             session_interval_ms=0,
@@ -159,6 +162,7 @@ class GameToolWindow:
         self.ldplayer_target: LdWindow | None = None
         self._clear_after_stop = False
         self.update_state = JsonStateStore(data_root() / "state.json")
+        self._update_lock = UpdateLock(data_root())
         self.assets_installer = AssetsInstaller(data_root() / "assets")
         self.update_state.update(assets_version=self.assets_installer.current_version())
         self.updates = UpdateService(
@@ -169,7 +173,6 @@ class GameToolWindow:
             self.messages.put,
         )
         self._pending_update: tuple[str, Any] | None = None
-        self._update_blocked = False
         self._restarting = False
         self._donate_popup: tk.Toplevel | None = None
         self._donate_popup_seen = False
@@ -275,8 +278,11 @@ class GameToolWindow:
         for tab, title in ((rally_tab, "Săn vàng"), (treasure_tab, "Treasure Hunt")):
             self.notebook.add(tab, text=title, image=self._new_module_badge_space, compound="right")
             self._place_new_module_badge(tab)
-        self._treasure_tracking, self.treasure_button = treasure_hunt.build(
-            treasure_tab, lambda: self.ldplayer_target, self._refresh_start_buttons
+        (
+            self._treasure_tracking, self.treasure_button, self._stop_treasure, self._treasure_idle,
+        ) = treasure_hunt.build(
+            treasure_tab, lambda: self.ldplayer_target, self._refresh_start_buttons,
+            lambda: not self._starts_blocked() and self.worker is None,
         )
         if sys.platform == "win32":
             self._build_ldplayer_menu()
@@ -487,11 +493,11 @@ class GameToolWindow:
         return True
 
     def _refresh_start_buttons(self) -> None:
-        blocked = getattr(self, "_update_blocked", False) or self.worker is not None
+        blocked = self._starts_blocked() or self.worker is not None
         self._set_start_buttons("disabled" if blocked else "normal")
 
     def start(self) -> None:
-        if self.start_button.instate(["disabled"]):
+        if self._starts_blocked() or self.start_button.instate(["disabled"]):
             return
         if not self.apply():
             return
@@ -504,7 +510,7 @@ class GameToolWindow:
         self._start_checked_worker(self.run_worker, "GameToolWorker", self.control.stop_event)
 
     def start_fishing(self) -> None:
-        if self.fishing_start_button.instate(["disabled"]):
+        if self._starts_blocked() or self.fishing_start_button.instate(["disabled"]):
             return
         try:
             settings = FishingSettings.parse(self.fishing_bait_limit_var.get())
@@ -528,25 +534,16 @@ class GameToolWindow:
         )
 
     def start_campaign(self) -> None:
-        if self.campaign_start_button.instate(["disabled"]):
-            return
-        if self._campaign_waiting_for_edit and self.worker is not None and self.worker.is_alive():
-            self._campaign_waiting_for_edit = False
-            self._campaign_resume.set()
-            self.campaign_start_button.configure(text="Start", state="disabled")
-            campaign.set_editable(self, False, allow_queue=True)
-            self.campaign_status_var.set("Đang áp dụng đội hình đã chọn...")
+        if self._starts_blocked() or self.campaign_start_button.instate(["disabled"]):
             return
         if self.worker is not None:
             return
-        self._campaign_editor.keep_winning = self.campaign_keep_winning.get()
+        self._campaign_pinball_run = self.campaign_return_to_pinball.get()
         self.active_module = "campaign"
         self.campaign_control.stop_event.clear()
-        self._campaign_resume.clear()
-        self._campaign_waiting_for_edit = False
         self._campaign_wait_notice_logged = False
         self._set_start_buttons("disabled")
-        campaign.set_editable(self, False)
+        self.campaign_pinball_button.configure(state="disabled")
         self.campaign_stop_button.configure(state="normal")
         self.campaign_status_var.set("Đang tìm LDPlayer...")
         self.append_log("Kiểm tra", "Đang nhận diện màn xếp đội hình Chiến dịch")
@@ -554,16 +551,22 @@ class GameToolWindow:
             self.run_campaign_worker, "CampaignWorker", self.campaign_control.stop_event
         )
 
+    @property
+    def _campaign_warm_started(self) -> bool:
+        return self._campaign_preload is not None
+
     def _on_campaign_tab(self, tab: ttk.Frame) -> None:
-        if self.notebook.select() != str(tab) or self._campaign_warm_started:  # type: ignore[no-untyped-call]
+        if self._starts_blocked() or self._campaign_warm_started:
             return
-        self._campaign_warm_started = True
-        threading.Thread(
+        if self.notebook.select() != str(tab):  # type: ignore[no-untyped-call]
+            return
+        self._campaign_preload = threading.Thread(
             target=self._warm_campaign_runtime,
             args=(self.campaign_runtime_cache, self.messages),
             name="CampaignPreload",
             daemon=True,
-        ).start()
+        )
+        self._campaign_preload.start()
 
     @staticmethod
     def _warm_campaign_runtime(
@@ -619,7 +622,7 @@ class GameToolWindow:
         self.root.configure(menu=menu_bar)
 
     def start_rally(self) -> None:
-        if self.rally_start_button.instate(["disabled"]):
+        if self._starts_blocked() or self.rally_start_button.instate(["disabled"]):
             return
         if sys.platform != "win32":
             self.rally_status_var.set("Săn vàng cần Windows và LDPlayer.")
@@ -683,7 +686,7 @@ class GameToolWindow:
             self.messages.put,
             cache=getattr(self, "campaign_runtime_cache", None),
             editor=getattr(self, "_campaign_editor", None),
-            resume=getattr(self, "_campaign_resume", None),
+            return_to_pinball=getattr(self, "_campaign_pinball_run", False),
             device=device,
             output=output,
         )
@@ -705,6 +708,9 @@ def main() -> None:
             if not run_startup_gate():
                 return
             break
+        except UpdateInProgress as error:
+            messagebox.showinfo("Đang cập nhật", str(error))
+            return
         except Exception as error:
             logging.getLogger(__name__).exception("Startup update gate failed")
             if not messagebox.askretrycancel(

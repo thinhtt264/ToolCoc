@@ -28,28 +28,54 @@ class CampaignLossTracker:
         self.stage: str | None = None
         self.last: Signature | None = None
         self._in_battle = False
+        self.watch_stage: str | None = None
+        self.rotate_after: int | None = None
+        self.pending_losses: int | None = None
+        self.awaiting_retry = False
         self._losses: dict[Signature | None, int] = {}
 
     def enter(self, stage: str) -> None:
         if stage != self.stage:
             self.stage = stage
             self._losses.clear()
+            self.watch_stage = None
+            self.pending_losses = None
+            self.rotate_after = None
             self.last = None
             self._in_battle = False
 
     def started(self, signature: Signature | None) -> None:
+        self.pending_losses = None
+        self.rotate_after = None
         self.last = signature
         self._in_battle = True
+
+    @property
+    def in_battle(self) -> bool:
+        return self._in_battle
 
     def count(self, signature: Signature | None) -> int:
         return self._losses.get(signature, 0)
 
-    def defeated(self, stage: str | None) -> int | None:
-        if not self._in_battle or self.stage != stage:
+    def defeated(
+        self, stage: str | None, *, pinball: bool = False, matched_variant: int | None = None
+    ) -> int | None:
+        self.awaiting_retry = False
+        if not self._in_battle or stage is None:
             return None
+        if self.stage != stage:
+            if not pinball:
+                return None
+            deployed = self.last
+            self.enter(stage)
+            self.last = deployed
+        if pinball and self.watch_stage is None and matched_variant is not None:
+            self.watch_stage = stage
+            self.rotate_after = matched_variant
         self._in_battle = False
         losses = self.count(self.last) + 1
         self._losses[self.last] = losses
+        self.pending_losses = losses
         return losses
 
 
