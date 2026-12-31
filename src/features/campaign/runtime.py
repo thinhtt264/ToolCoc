@@ -62,7 +62,10 @@ class CampaignRuntime:
         self.bundled = BundledFormationProvider(asset_root, self.catalog)
         self.bundled.preload()
         self.resolver = CampaignFormationResolver(self.bundled)
-        self.home = CampaignHomeDetector(asset_root / "campaign/home_reference.png")
+        self.retry_button = CampaignRetryDetector(asset_root / "campaign/retry_button.png")
+        self.home = CampaignHomeDetector(
+            asset_root / "campaign/home_reference.png", self.retry_button.report_visible
+        )
         self.game_home_battle = GameHomeBattleDetector(
             asset_root / "campaign/game_home_swords.png"
         )
@@ -72,7 +75,6 @@ class CampaignRuntime:
         self.pinball = PinballDetector(asset_root)
         self.boss = CampaignBossEntryDetector(asset_root / "campaign/boss_button.png")
         self.continue_button = CampaignContinueDetector(asset_root / "campaign/continue_button.png")
-        self.retry_button = CampaignRetryDetector(asset_root / "campaign/retry_button.png")
         self.unlock = CampaignUnlockDetector(asset_root / "campaign")
         self.stage = CampaignStageReader(asset_root)
         self.board = CampaignBoardDetector(asset_root, self.catalog)

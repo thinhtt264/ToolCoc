@@ -501,10 +501,14 @@ def test_campaign_worker_clicks_chapter_map_battle_button(tmp_path, monkeypatch)
         window.campaign_control.stop_event.set()
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: False),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: False, deployment_ready=lambda image: False,
+        ),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         stage=SimpleNamespace(read=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
@@ -595,11 +599,14 @@ def test_campaign_worker_advances_reward_popups(
     runtime = SimpleNamespace(
         home=SimpleNamespace(
             deployment_bar_visible=lambda image: bar_visible,
+            deployment_ready=lambda image: bar_visible,
             detect=lambda image: None,
         ),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         stage=SimpleNamespace(read=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
@@ -684,10 +691,14 @@ def test_campaign_worker_confirms_reward_before_dismissing_and_closing(tmp_path,
             window.campaign_control.stop_event.set()
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: False),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: False, deployment_ready=lambda image: False,
+        ),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         stage=SimpleNamespace(read=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
@@ -773,10 +784,14 @@ def test_campaign_worker_closes_reward_map_after_popup_auto_dismisses(tmp_path, 
             stopped[0] = True
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: False),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: False, deployment_ready=lambda image: False,
+        ),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         stage=SimpleNamespace(read=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
@@ -805,7 +820,6 @@ def test_campaign_worker_closes_reward_map_after_popup_auto_dismisses(tmp_path, 
 
 def test_campaign_worker_prioritizes_defeat_over_close_button(tmp_path, monkeypatch):
     from gametool.features.campaign import runner as gui
-    from gametool.features.campaign.retry import CampaignRetryOutcome
     from gametool.features.campaign.vision import CampaignRetryDetector, CampaignUnlockDetector
 
     root = Path(__file__).resolve().parents[1]
@@ -845,7 +859,9 @@ def test_campaign_worker_prioritizes_defeat_over_close_button(tmp_path, monkeypa
         window.campaign_control.stop_event.set()
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: False),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: False, deployment_ready=lambda image: False,
+        ),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         stage=SimpleNamespace(read=lambda image: None),
         retry_button=CampaignRetryDetector(root / "assets/campaign/retry_button.png"),
@@ -860,10 +876,13 @@ def test_campaign_worker_prioritizes_defeat_over_close_button(tmp_path, monkeypa
     monkeypatch.setattr(gui, "AdbFrameSource", Source)
     monkeypatch.setattr(gui, "AdbInput", lambda adb, source: SimpleNamespace(tap=tap))
     monkeypatch.setattr(gui, "CampaignRuntimeCache", lambda assets: SimpleNamespace(get=lambda: runtime))
-    monkeypatch.setattr(
-        gui, "retry_if_defeated",
-        lambda *args: CampaignRetryOutcome(frame, None, "retry_unverified"),
-    )
+    clock = [0.0]
+    def wait(seconds):
+        clock[0] += seconds
+        return False
+
+    monkeypatch.setattr(gui.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(window.campaign_control.stop_event, "wait", wait)
 
     window.run_campaign_worker(device=(tmp_path / "adb", "one", "AVD"), output=tmp_path)
 
@@ -937,7 +956,9 @@ def test_campaign_worker_waits_for_stage_title_to_settle(tmp_path, monkeypatch):
         formation=formation,
         count=CampaignDeploymentCountReader(root / "assets"),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
@@ -968,7 +989,6 @@ def test_campaign_worker_retries_still_visible_chapter_battle_button_with_adb(tm
     root = Path(__file__).resolve().parents[1]
     image = cv2.imread(str(root / "tests/fixtures/campaign_unlock_map.png"))
     assert image is not None
-    frame = Frame(image, 0.0, 1)
     clock = [0.0]
     stopped = [False]
     taps = []
@@ -992,6 +1012,7 @@ def test_campaign_worker_retries_still_visible_chapter_battle_button_with_adb(tm
         window_valid = True
 
         def __init__(self, *args, **kwargs):
+            self.offset = 0 if "locator" in kwargs else 0.001
             self.running = False
             self.captured = False
 
@@ -1001,7 +1022,7 @@ def test_campaign_worker_retries_still_visible_chapter_battle_button_with_adb(tm
         def latest(self):
             assert self.running
             self.captured = True
-            return frame
+            return Frame(image, clock[0] + self.offset, 1)
 
         def stop(self):
             self.running = False
@@ -1027,10 +1048,14 @@ def test_campaign_worker_retries_still_visible_chapter_battle_button_with_adb(tm
         return SimpleNamespace(tap=tap)
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: False),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: False, deployment_ready=lambda image: False,
+        ),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         stage=SimpleNamespace(read=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
@@ -1071,7 +1096,6 @@ def test_campaign_worker_retries_still_visible_boss_button_with_adb(tmp_path, mo
     root = Path(__file__).resolve().parents[1]
     image = cv2.imread(str(root / "tests/campaign_captures/chapter_31_70_boss_button.png"))
     assert image is not None
-    frame = Frame(image, 0.0, 1)
     boss = CampaignBossEntryDetector(root / "assets/campaign/boss_button.png")
     assert boss.detect(image) is not None
     clock = [0.0]
@@ -1097,13 +1121,14 @@ def test_campaign_worker_retries_still_visible_boss_button_with_adb(tmp_path, mo
         window_valid = True
 
         def __init__(self, *args, **kwargs):
+            self.offset = 0 if "locator" in kwargs else 0.001
             self.running = False
 
         def start(self):
             self.running = True
 
         def latest(self):
-            return frame
+            return Frame(image, clock[0] + self.offset, 1)
 
         def stop(self):
             self.running = False
@@ -1127,10 +1152,14 @@ def test_campaign_worker_retries_still_visible_boss_button_with_adb(tmp_path, mo
         return SimpleNamespace(tap=tap)
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: False),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: False, deployment_ready=lambda image: False,
+        ),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         stage=SimpleNamespace(read=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=boss,
         auto_battle=SimpleNamespace(detect=lambda image: False),
@@ -1163,16 +1192,18 @@ def test_campaign_worker_retries_still_visible_boss_button_with_adb(tmp_path, mo
 
 
 @pytest.mark.parametrize("platform", ["darwin", "win32"])
-def test_campaign_worker_retries_continue_until_victory_screen_disappears(
+def test_campaign_worker_retries_continue_until_deployment_is_confirmed(
     tmp_path, monkeypatch, platform
 ):
     from gametool.features.campaign import runner as gui
+    from gametool.features.campaign.formations import FormationLookup
     from gametool.features.campaign.vision import CampaignContinueDetector
 
     root = Path(__file__).resolve().parents[1]
     victory = cv2.imread(str(root / "tests/fixtures/campaign_victory.png"))
     assert victory is not None
-    next_screen = np.zeros_like(victory)
+    next_screen = cv2.imread(str(root / "tests/fixtures/campaign_47-11_deployment.png"))
+    assert next_screen is not None
     clock = [0.0]
     taps = []
     window = GameToolWindow.__new__(GameToolWindow)
@@ -1195,6 +1226,7 @@ def test_campaign_worker_retries_continue_until_victory_screen_disappears(
         window_valid = True
 
         def __init__(self, *args, **kwargs):
+            self.offset = 0 if "locator" in kwargs else 0.001
             self.running = False
 
         def start(self):
@@ -1202,7 +1234,7 @@ def test_campaign_worker_retries_continue_until_victory_screen_disappears(
 
         def latest(self):
             image = victory if len(taps) < 2 else next_screen
-            return Frame(image, clock[0], len(taps))
+            return Frame(image, clock[0] + self.offset, len(taps))
 
         def stop(self):
             self.running = False
@@ -1228,10 +1260,18 @@ def test_campaign_worker_retries_continue_until_victory_screen_disappears(
         return SimpleNamespace(tap=tap)
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: False),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: image is next_screen,
+            deployment_ready=lambda image: image is next_screen,
+            detect=lambda image: 0.9 if image is next_screen else None,
+        ),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
-        stage=SimpleNamespace(read=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        stage=SimpleNamespace(read=lambda image: (47, 11) if image is next_screen else None),
+        formation=lambda _: FormationLookup(None, None, ()),
+        count=SimpleNamespace(read=lambda image: 0),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=CampaignContinueDetector(root / "assets/campaign/continue_button.png"),
         boss=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
@@ -1316,9 +1356,13 @@ def test_campaign_worker_uses_separate_transition_and_battle_timeouts(
             return 480
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: False),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: False, deployment_ready=lambda image: False,
+        ),
         stage=SimpleNamespace(read=lambda image: None),
-        retry_button=SimpleNamespace(detect=lambda image: None),
+        retry_button=SimpleNamespace(
+            detect=lambda image: None, report_visible=lambda image: False,
+        ),
         continue_button=SimpleNamespace(
             detect=lambda image: Point(400, 900) if image is victory else None
         ),
@@ -1343,7 +1387,6 @@ def test_campaign_worker_uses_separate_transition_and_battle_timeouts(
         "gametool.features.campaign.runner.CampaignRuntimeCache",
         lambda assets: SimpleNamespace(get=lambda: runtime),
     )
-    monkeypatch.setattr("gametool.features.campaign.runner.retry_if_defeated", lambda *args, **kwargs: None)
 
     window.run_campaign_worker()
 
@@ -1453,7 +1496,6 @@ def test_campaign_worker_keeps_battle_state_when_speed_icon_is_missed(
     monkeypatch.setattr(gui, "AdbInput", lambda adb, source: SimpleNamespace(tap=taps.append))
     monkeypatch.setattr(gui, "CampaignRuntimeCache", lambda assets: SimpleNamespace(get=lambda: runtime))
     monkeypatch.setattr(gui, "formation_signature", lambda lookup: ((3, 1, "test"),))
-    monkeypatch.setattr(gui, "retry_if_defeated", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         gui,
         "deploy_formation_direct",

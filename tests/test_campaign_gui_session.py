@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from itertools import count as indices
 from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
@@ -55,6 +56,7 @@ def test_campaign_uses_full_existing_lineup_when_recommendation_is_missing(
     home = Frame(image, 0, 1)
     defeat = Frame(np.zeros_like(image), 1, 2)
     current = home
+    confirming = False
     battles = 0
     events = []
     editor = CampaignFormationSelection()
@@ -69,10 +71,16 @@ def test_campaign_uses_full_existing_lineup_when_recommendation_is_missing(
         current = defeat
         return SimpleNamespace(frame=defeat, started=True)
 
-    def retry(*args):
-        nonlocal current
-        current = home
-        return SimpleNamespace(stage="7-6", reason="retry")
+    def retry(_retry, frame, *_):
+        nonlocal current, confirming
+        if frame is defeat:
+            current = home
+            confirming = True
+            return True, None
+        if confirming:
+            confirming = False
+            return False, "7-6"
+        return False, None
 
     runtime = SimpleNamespace(
         home=detector,
@@ -99,7 +107,7 @@ def test_campaign_uses_full_existing_lineup_when_recommendation_is_missing(
     monkeypatch.setattr(runner, "AdbInput", lambda *args: object())
     monkeypatch.setattr(runner, "CampaignCardCache", lambda *args: object())
     monkeypatch.setattr(runner, "start_auto_battle", start_battle)
-    monkeypatch.setattr(runner, "retry_if_defeated", retry)
+    monkeypatch.setattr(runner.CampaignRetry, "step", retry)
     monkeypatch.setattr(
         runner, "deploy_formation_direct", lambda *args, **kwargs: pytest.fail("Unexpected rebuild")
     )
@@ -177,7 +185,7 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
             pass
 
         def latest(self):
-            return deployment if phase[0] == "deployment" else battle
+            return battle if phase[0] == "battle" else deployment
 
         def stop(self):
             pass
@@ -205,16 +213,20 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
             window.campaign_control.stop_event.set()
         return SimpleNamespace(frame=battle, started=True)
 
-    def retry(*args, **kwargs):
+    def retry(*args):
         if phase[0] == "battle" and not losses[0]:
             losses[0] = 1
+            phase[0] = "deployment_pending"
+            return True, None
+        if phase[0] == "deployment_pending":
             phase[0] = "deployment"
-            return SimpleNamespace(stage="35-35", losses=1, reason="retry")
-        return None
+            return False, "35-35"
+        return False, None
 
     runtime = SimpleNamespace(
         home=SimpleNamespace(
             deployment_bar_visible=lambda image: image[0, 0, 0] == 1,
+            deployment_ready=lambda image: image[0, 0, 0] == 1,
             detect=lambda image: 0.99 if image[0, 0, 0] == 1 else None,
         ),
         stage=SimpleNamespace(
@@ -253,7 +265,7 @@ def test_campaign_gui_rebuilds_at_start_and_only_after_changed_formation_on_loss
 
     monkeypatch.setattr(gui, "CampaignCardCache", load_card_cache)
     monkeypatch.setattr(gui, "start_auto_battle", start_battle)
-    monkeypatch.setattr(gui, "retry_if_defeated", retry)
+    monkeypatch.setattr(gui.CampaignRetry, "step", retry)
 
     window.run_campaign_worker(
         device=(tmp_path / "adb", "one", "AVD"), output=tmp_path / "campaign/output"
@@ -357,6 +369,7 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(
     runtime = SimpleNamespace(
         home=SimpleNamespace(
             deployment_bar_visible=lambda image: image is deployment.image,
+            deployment_ready=lambda image: image is deployment.image,
             detect=lambda image: 0.99 if image is deployment.image else None,
         ),
         stage=SimpleNamespace(read=lambda image: tuple(map(int, stage[0].split("-")))),
@@ -377,7 +390,7 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(
     monkeypatch.setattr(gui, "CampaignCardCache", lambda root, profile, assets: object())
     monkeypatch.setattr(gui, "deploy_formation_direct", rebuild)
     monkeypatch.setattr(gui, "start_auto_battle", start_battle)
-    monkeypatch.setattr(gui, "retry_if_defeated", lambda *args: None)
+    monkeypatch.setattr(gui.CampaignRetry, "step", lambda *args: (False, None))
 
     window.run_campaign_worker(device=(tmp_path / "adb", "one", "AVD"), output=tmp_path)
 
@@ -430,6 +443,7 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     deployment = Frame(np.full((960, 540, 3), 1, np.uint8), 0.0, 1)
     defeat = Frame(np.full((960, 540, 3), 2, np.uint8), 0.0, 2)
     phase = ["defeat"]
+    frame_indices = indices(1)
     taps = []
     battles = []
     window = GameToolWindow.__new__(GameToolWindow)
@@ -452,7 +466,8 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
             pass
 
         def latest(self):
-            return defeat if phase[0] == "defeat" else deployment
+            frame = defeat if phase[0] == "defeat" else deployment
+            return replace(frame, index=next(frame_indices))
 
         def stop(self):
             pass
@@ -485,6 +500,7 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
         ),
         home=SimpleNamespace(
             deployment_bar_visible=lambda image: image is deployment.image,
+            deployment_ready=lambda image: image is deployment.image,
             detect=lambda image: 0.99 if image is deployment.image else None,
         ),
         stage=SimpleNamespace(
@@ -497,13 +513,14 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
         auto_battle=SimpleNamespace(detect=lambda image: False),
         retry_button=SimpleNamespace(
             detect=lambda image: Point(196, 831) if image is defeat.image else None,
+            report_retry=lambda image: Point(196, 831) if image is defeat.image else None,
+            report_visible=lambda image: False,
         ),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=SimpleNamespace(detect=lambda image: None),
         save_diagnosis=lambda *args: tmp_path / "diagnosis.json",
     )
     monkeypatch.setattr(gui.sys, "platform", "darwin")
-    monkeypatch.setattr("gametool.features.campaign.retry.time.sleep", lambda seconds: None)
     monkeypatch.setattr(gui, "AdbClient", Adb)
     monkeypatch.setattr(gui, "AdbFrameSource", Source)
     monkeypatch.setattr(gui, "AdbInput", lambda adb, source: SimpleNamespace(tap=tap))
@@ -579,7 +596,10 @@ def test_campaign_uses_android_size_for_roster_even_in_a_smaller_window(
         raise InterruptedError
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: True, detect=lambda image: 0.99),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: True, deployment_ready=lambda image: True,
+            detect=lambda image: 0.99,
+        ),
         stage=SimpleNamespace(read=lambda image: (66, 14)),
         formation=lambda stage: lookup,
         board=object(),
@@ -643,7 +663,10 @@ def test_campaign_gui_does_not_start_battle_after_failed_first_rebuild(tmp_path,
             return 480
 
     runtime = SimpleNamespace(
-        home=SimpleNamespace(deployment_bar_visible=lambda image: True, detect=lambda image: 0.99),
+        home=SimpleNamespace(
+            deployment_bar_visible=lambda image: True, deployment_ready=lambda image: True,
+            detect=lambda image: 0.99,
+        ),
         stage=SimpleNamespace(read=lambda image: (35, 35)),
         formation=lambda stage: lookup,
         board=SimpleNamespace(rank_slots=lambda *args: pytest.fail("Unexpected full board scan")),

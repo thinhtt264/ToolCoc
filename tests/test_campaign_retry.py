@@ -2,10 +2,25 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
-import numpy as np
+import pytest
 from gametool.core import Frame, Point
-from gametool.features.campaign.retry import CampaignLossTracker, retry_if_defeated
-from gametool.features.campaign.vision import CampaignHomeDetector, CampaignStageReader
+from gametool.features.campaign.retry import (
+    CampaignLossTracker,
+    CampaignRetry,
+    CampaignRetryTimeout,
+)
+from gametool.features.campaign.runtime import CampaignRuntime
+
+
+@pytest.fixture(scope="module")
+def runtime():
+    return CampaignRuntime(Path(__file__).resolve().parents[1] / "assets")
+
+
+def image(name):
+    result = cv2.imread(str(Path(__file__).with_name("fixtures") / name))
+    assert result is not None
+    return result
 
 
 def test_campaign_loss_tracker_is_per_run_and_stage_and_consumes_each_battle_once():
@@ -27,104 +42,58 @@ def test_campaign_loss_tracker_is_per_run_and_stage_and_consumes_each_battle_onc
     assert tracker.count(changed) == 0
 
 
-def test_campaign_retry_discovers_stage_after_click(tmp_path, monkeypatch):
-    defeat = Frame(np.zeros((960, 540, 3), np.uint8), 0, 1)
-    home = Frame(np.ones((960, 540, 3), np.uint8), 1, 2)
+def test_retry_waits_for_report_and_rejects_overlapped_deployment(runtime):
+    defeat = image("campaign_defeat.png")
+    report = image("campaign_pinball_defeat_report.png")
+    overlap = image("campaign_47-25_report_over_deployment.jpg")
+    clean = image("campaign_47-11_deployment.png")
+    assert runtime.retry_button.detect(defeat) == Point(196, 831)
+    assert runtime.retry_button.report_retry(defeat) is None
+    assert not runtime.retry_button.report_title.match(overlap)
+    assert runtime.retry_button.report_visible(overlap)
+    assert runtime.home.deployment_bar_visible(overlap)
+    assert runtime.stage.read(overlap) == (47, 25)
+    assert not runtime.home.deployment_ready(overlap)
+
     taps = []
-    monkeypatch.setattr("gametool.features.campaign.retry.time.sleep", lambda seconds: None)
+    controller = SimpleNamespace(tap=taps.append)
+    retry = CampaignRetry()
+    for index, screen in enumerate((defeat, defeat, report, defeat, report, report), 1):
+        frame = Frame(screen, index, index)
+        assert retry.step(frame, index, runtime, controller) == (True, None)
+        if index == 3:
+            assert retry.step(frame, index + 0.5, runtime, controller) == (True, None)
+        assert len(taps) == (1 if index == 6 else 0)
 
-    result = retry_if_defeated(
-        defeat,
-        SimpleNamespace(latest=lambda: home),
-        SimpleNamespace(tap=taps.append),
-        lambda image: Point(196, 831) if image is defeat.image else None,
-        lambda image: image is home.image,
-        lambda image: (35, 45) if image is home.image else None,
-    )
-
-    assert result is not None
-    assert result.reason == "retry"
-    assert result.stage == "35-45"
-    assert result.frame is home
-    assert taps == [Point(196, 831)]
+    # A partially covered report interrupts the clean-screen streak.
+    for index, screen in enumerate((overlap, clean, overlap, clean), 7):
+        assert retry.step(Frame(screen, index, index), index, runtime, controller) == (True, None)
+    assert retry.step(Frame(clean, 11, 11), 11, runtime, controller) == (False, "47-11")
+    assert taps == [Point(313, 844)]
 
 
-def test_campaign_retry_clicks_again_when_button_stays_visible(monkeypatch):
-    clock = [0.0]
-    defeat = Frame(np.zeros((960, 540, 3), np.uint8), 0, 1)
-    home = Frame(np.ones((960, 540, 3), np.uint8), 1, 2)
+def test_retry_clicks_again_only_after_the_report_is_reconfirmed(runtime):
+    report = image("campaign_pinball_defeat_report.png")
+    clean = image("campaign_stage_28-26_top_title.png")
     taps = []
-
-    def advance(seconds):
-        clock[0] += seconds
-
-    monkeypatch.setattr("gametool.features.campaign.retry.time.monotonic", lambda: clock[0])
-    monkeypatch.setattr("gametool.features.campaign.retry.time.sleep", advance)
-
-    result = retry_if_defeated(
-        defeat,
-        SimpleNamespace(latest=lambda: defeat if len(taps) < 2 else home),
-        SimpleNamespace(tap=lambda point: taps.append((clock[0], point))),
-        lambda image: Point(196, 831) if image is defeat.image else None,
-        lambda image: image is home.image,
-        lambda image: (32, 10),
-    )
-
-    assert result is not None
-    assert result.reason == "retry"
-    assert result.stage == "32-10"
-    assert [point for _, point in taps] == [Point(196, 831)] * 2
-    assert taps[1][0] - taps[0][0] >= 2
+    controller = SimpleNamespace(tap=taps.append)
+    retry = CampaignRetry()
+    for index, now in enumerate((1, 1.5, 2, 2.5, 3.5), 1):
+        assert retry.step(Frame(report, now, index), now, runtime, controller) == (True, None)
+        assert len(taps) == (0 if index == 1 else 1 if index < 5 else 2)
+    assert retry.step(Frame(clean, 4, 6), 4, runtime, controller) == (True, None)
+    assert retry.step(Frame(clean, 5, 7), 5, runtime, controller) == (False, "28-26")
 
 
-def test_campaign_retry_verifies_return_to_stage_28_26(monkeypatch):
-    root = Path(__file__).resolve().parents[1]
-    image = cv2.imread(str(root / "tests/fixtures/campaign_stage_28-26_top_title.png"))
-    assert image is not None
-    defeat = Frame(np.zeros_like(image), 0, 1)
-    home = Frame(image, 1, 2)
-    assets = root / "assets"
-    detector = CampaignHomeDetector(assets / "campaign/home_reference.png")
-    reader = CampaignStageReader(assets)
+@pytest.mark.parametrize("clicked", [False, True])
+def test_retry_timeout_names_the_unconfirmed_step(runtime, clicked):
+    screen = image("campaign_pinball_defeat_report.png" if clicked else "campaign_defeat.png")
     taps = []
-    clock = [0.0]
-
-    def advance(seconds):
-        clock[0] += seconds
-
-    monkeypatch.setattr("gametool.features.campaign.retry.time.monotonic", lambda: clock[0])
-    monkeypatch.setattr("gametool.features.campaign.retry.time.sleep", advance)
-
-    result = retry_if_defeated(
-        defeat,
-        SimpleNamespace(latest=lambda: home),
-        SimpleNamespace(tap=taps.append),
-        lambda image: Point(196, 831) if image is defeat.image else None,
-        detector.deployment_bar_visible,
-        reader.read,
-    )
-
-    assert result is not None
-    assert (result.reason, result.stage) == ("retry", "28-26")
-    assert taps == [Point(196, 831)]
-
-
-def test_campaign_retry_accepts_deployment_even_when_retry_matches(monkeypatch):
-    defeat = Frame(np.zeros((960, 540, 3), np.uint8), 0, 1)
-    home = Frame(np.ones((960, 540, 3), np.uint8), 1, 2)
-    taps = []
-    monkeypatch.setattr("gametool.features.campaign.retry.time.sleep", lambda seconds: None)
-
-    result = retry_if_defeated(
-        defeat,
-        SimpleNamespace(latest=lambda: home),
-        SimpleNamespace(tap=taps.append),
-        lambda image: Point(196, 831),
-        lambda image: image is home.image,
-        lambda image: (37, 25) if image is home.image else None,
-    )
-
-    assert result is not None
-    assert result.reason == "retry"
-    assert result.stage == "37-25"
-    assert taps == [Point(196, 831)]
+    retry = CampaignRetry()
+    controller = SimpleNamespace(tap=taps.append)
+    retry.step(Frame(screen, 1, 1), 1, runtime, controller)
+    retry.step(Frame(screen, 2, 2), 2, runtime, controller)
+    expected = "đóng và bàn triển khai" if clicked else "sẵn sàng để Thử Lại"
+    with pytest.raises(CampaignRetryTimeout, match=expected):
+        retry.step(Frame(screen, 18, 3), 18, runtime, controller)
+    assert len(taps) == int(clicked)

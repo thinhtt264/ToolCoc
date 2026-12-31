@@ -487,3 +487,202 @@ def test_monitor_slow_disk_never_runs_on_gui_thread(tmp_path, monkeypatch):
     assert not window.worker.is_alive()
     assert (tmp_path / "performance.jsonl").is_file()
     assert list(messages.queue)[-1]["event"] == "worker_done"
+
+
+
+class CampaignReplayClock:
+    def __init__(self):
+        self.now = time.monotonic()
+
+    def monotonic(self):
+        return self.now
+
+    def wait(self, seconds):
+        self.now += seconds
+
+    perf_counter = staticmethod(time.perf_counter)
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "event_name", "still_visible"),
+    [
+        ("fixtures/campaign_47-10_victory.png", "campaign_continue", False),
+        ("fixtures/campaign_47-10_victory.png", "campaign_continue", True),
+        ("campaign_captures/chapter_31_70_boss_button.png", "campaign_boss_entry", False),
+        ("campaign_captures/chapter_36_map_with_battle_and_close.png",
+         "campaign_chapter_battle_entry", False),
+    ],
+)
+def test_campaign_recognizes_screen_from_adb_recheck(
+    tmp_path, monkeypatch, runtime, relative_path, event_name, still_visible,
+):
+    from gametool.desktop.session import DesktopControl
+    from gametool.features.campaign import capture, runner
+
+    initial = cv2.imread(f"tests/{relative_path}")
+    deployment = cv2.imread("tests/fixtures/campaign_47-11_deployment.png")
+    assert initial is not None and deployment is not None
+    clock = CampaignReplayClock()
+    control = DesktopControl()
+    monkeypatch.setattr(control.stop_event, "wait", clock.wait)
+    monkeypatch.setattr(runner, "time", clock)
+    monkeypatch.setattr(capture, "time", clock)
+    inputs, events, ready_stages = [], [], []
+
+    class Fallback:
+        running = False
+        last_backend = "adb"
+
+        def __init__(self, _adb):
+            pass
+
+        def start(self):
+            self.running = True
+
+        def stop(self):
+            self.running = False
+
+        def latest(self):
+            return Frame(initial if still_visible else deployment, clock.monotonic(), 1)
+
+    class Primary:
+        raw_width, raw_height = 540, 960
+        last_backend = "adb"
+        last_capture_reason = "window_mismatch"
+        window_valid = False
+
+        def __init__(self, *_args, **_kwargs):
+            self.index = 0
+            self.normalizer = FrameNormalizer()
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def latest(self):
+            self.index += 1
+            clock.wait(2.1)
+            screen = initial if self.index <= 2 else deployment
+            if self.index == 3 and not still_visible:
+                assert events[-1]["event"] == "campaign_formation", (
+                    "The runner discarded the deployment screen returned by ADB"
+                )
+            return Frame(screen, clock.monotonic() - 0.1, self.index)
+
+    def deploy(frame, *_args, **_kwargs):
+        ready_stages.append(runtime.stage.read(frame.image))
+        raise InterruptedError
+
+    monkeypatch.setattr(runner, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        runner, "AdbClient", lambda *_: SimpleNamespace(display_density=lambda: 240)
+    )
+    monkeypatch.setattr(runner, "checked_framebuffer", lambda *_: (540, 960))
+    monkeypatch.setattr(
+        runner, "discover_ldplayer", lambda: (tmp_path / "adb", "one", "LDPlayer")
+    )
+    monkeypatch.setattr(runner, "find_ldplayer_windows", lambda: [SimpleNamespace(hwnd=1)])
+    monkeypatch.setattr(runner, "locate_viewport", lambda **_: None)
+    monkeypatch.setattr(runner, "PostMessageInput", lambda *_, **__: object())
+    monkeypatch.setattr(runner, "AdbFrameSource", Fallback)
+    monkeypatch.setattr(runner, "AdbInput", lambda *_: SimpleNamespace(tap=inputs.append))
+    monkeypatch.setattr(runner, "WgcSource", Primary)
+    monkeypatch.setattr(runner, "deploy_formation_direct", deploy)
+    runner.run_campaign(
+        control, events.append, cache=SimpleNamespace(get=lambda: runtime), output=tmp_path
+    )
+    attempts = [event for event in events if event["event"] == event_name]
+    assert [event["input"] for event in attempts] == ["adb"] * (2 if still_visible else 1)
+    assert len(inputs) == len(attempts)
+    assert ready_stages == [(47, 11)]
+    assert not any(event["event"] in ("error", "campaign_worker_retry") for event in events)
+    if event_name == "campaign_continue":
+        assert any(event["event"] == "campaign_continue_confirmed" for event in events)
+
+
+@pytest.mark.parametrize(("lost", "use_window"), [(False, False), (True, False), (False, True)])
+def test_slow_adb_pinball_observations_do_not_end_or_send_input(
+    tmp_path, monkeypatch, runtime, lost, use_window,
+):
+    from gametool.desktop.session import DesktopControl
+    from gametool.features.campaign import capture, runner
+
+    image = cv2.imread("tests/fixtures/campaign_47-11_pinball.png")
+    assert image is not None
+    clock = CampaignReplayClock()
+    control = DesktopControl()
+    monkeypatch.setattr(control.stop_event, "wait", clock.wait)
+    monkeypatch.setattr(runner, "time", clock)
+    monkeypatch.setattr(capture, "time", clock)
+    starts, events = [], []
+
+    class Source:
+        raw_width, raw_height = 540, 960
+        last_backend = "adb"
+        last_capture_reason = "window_mismatch"
+
+        def __init__(self, *args, **kwargs):
+            self.index = 0
+            self.viewport = None
+
+        def start(self):
+            starts.append(clock.monotonic())
+
+        def stop(self):
+            pass
+
+        def latest(self):
+            self.index += 1
+            if lost and self.index > 6:
+                clock.wait(2.282)
+                return None
+            started = clock.monotonic()
+            delays = (1.219, 1.859, 2.766, 2.282)
+            duration = delays[min(self.index, len(delays)) - 1]
+            clock.wait(duration)
+            if self.index == 12:
+                control.stop_event.set()
+            return Frame(image, started, self.index)
+
+    monkeypatch.setattr(
+        runner, "AdbClient", lambda *_: SimpleNamespace(display_density=lambda: 240)
+    )
+    monkeypatch.setattr(runner, "AdbFrameSource", Source)
+    monkeypatch.setattr(
+        runner, "AdbInput", lambda *_: SimpleNamespace(tap=lambda _: pytest.fail("Unsafe input"))
+    )
+    device = (tmp_path / "adb", "one", "LDPlayer")
+    viewport_requests = []
+    window_input = SimpleNamespace(tap=lambda _: pytest.fail("Unsafe window input"))
+    if use_window:
+        def locate(*, root_hwnd):
+            viewport_requests.append(root_hwnd)
+            if len(viewport_requests) == 1:
+                return Viewport(5, "", 0, 0, 540, 960)
+            return Viewport(5, "", 0, 0, 720, 1280)
+
+        monkeypatch.setattr(runner, "sys", SimpleNamespace(platform="win32"))
+        monkeypatch.setattr(runner, "find_ldplayer_windows", lambda: [SimpleNamespace(hwnd=11)])
+        monkeypatch.setattr(runner, "locate_viewport", locate)
+        monkeypatch.setattr(runner, "PostMessageInput", lambda *_, **__: window_input)
+        monkeypatch.setattr(runner, "WgcSource", Source)
+        monkeypatch.setattr(runner, "checked_framebuffer", lambda *_: (540, 960))
+        monkeypatch.setattr(runner, "discover_ldplayer", lambda: device)
+    runner.run_campaign(
+        control, events.append, cache=SimpleNamespace(get=lambda: runtime), return_to_pinball=True,
+        device=None if use_window else device, output=tmp_path,
+    )
+    assert len(starts) == 3
+    if use_window:
+        assert viewport_requests == [11, 11, 11]
+        assert (window_input.viewport.w, window_input.viewport.h) == (720, 1280)
+    assert not any(event["event"] == "campaign_worker_retry" for event in events)
+    assert [event["reason"] for event in events if event["event"] == "error"] == (
+        ["Không nhận được khung hình mới từ LDPlayer"] if lost else []
+    )
+    rows = [json.loads(line) for line in (tmp_path / "performance.jsonl").read_text().splitlines()]
+    slow = [row for row in rows if row["phase"] == "capture" and row.get("age_ms") == 2282.0]
+    assert slow and all(row["rejected"] is None and not row["input_ready"] for row in slow)
+    assert any(row["phase"] == "capture_observation" and row["pinball_tv"] for row in rows)

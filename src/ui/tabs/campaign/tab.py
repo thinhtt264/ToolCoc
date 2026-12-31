@@ -358,10 +358,12 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                 f"Đang bấm Tiếp Tục · lần {event['attempt']}; chờ màn chuyển"
             )
         case "campaign_continue_confirmed":
-            self.campaign_status_var.set("Đã qua màn chiến thắng; đang chờ màn kế tiếp")
+            self.campaign_status_var.set("Đã xác nhận màn triển khai sau Tiếp Tục")
         case "campaign_retry":
             if event["reason"] == "retry_unverified":
-                self.campaign_status_var.set("Đã dừng: chưa xác nhận được màn sau khi thử lại")
+                self.campaign_status_var.set(
+                    event.get("detail") or "Đã dừng: chưa xác nhận được màn sau khi thử lại"
+                )
             elif event["reason"] == "retry":
                 self.campaign_status_var.set(
                     f"Ải {event['stage']} thua {event['losses']}/3 · đang thử lại"
@@ -390,7 +392,8 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
             stage_label = event.get("stage") or event.get("last_known_stage")
             self.append_log(
                 "Thử lại",
-                f"Ải xác nhận cuối {stage_label} · thua {event['losses']}/3 · {event['reason']}"
+                f"Ải xác nhận cuối {stage_label} · thua {event['losses']}/3 · "
+                f"{event.get('detail') or event['reason']}"
                 if event["reason"] == "retry_unverified"
                 else f"Ải {event['stage']} · thua {event['losses']}/3 · {event['reason']}",
                 module="campaign",

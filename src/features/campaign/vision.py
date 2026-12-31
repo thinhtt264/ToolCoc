@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -53,7 +54,11 @@ class ButtonMatcher(TemplateMatcher):
 class CampaignHomeDetector:
     """Recognize the deployment screen without taking any game action."""
 
-    def __init__(self, reference_path: Path):
+    def __init__(
+        self,
+        reference_path: Path,
+        report_visible: Callable[[np.ndarray], bool] | None = None,
+    ):
         reference = cv2.imread(str(reference_path))
         if reference is None:
             raise FileNotFoundError(reference_path)
@@ -63,6 +68,7 @@ class CampaignHomeDetector:
             self._anchor(reference, Rect(88, 887, 206, 65)),
             self._anchor(reference, Rect(500, 887, 18, 65)),
         )
+        self.report_visible = report_visible
 
     @staticmethod
     def _anchor(reference: np.ndarray, rect: Rect) -> TemplateMatcher:
@@ -73,7 +79,7 @@ class CampaignHomeDetector:
             roi=Rect(max(0, rect.x - 25), rect.y - 25, rect.w + 50, rect.h + 50),
         )
 
-    def detect(self, image: np.ndarray) -> float | None:
+    def _bar_score(self, image: np.ndarray) -> float | None:
         if image.shape[:2] != (960, 540):
             return None
         scores = []
@@ -84,11 +90,18 @@ class CampaignHomeDetector:
             scores.append(match.score)
         return min(scores)
 
+    def detect(self, image: np.ndarray) -> float | None:
+        score = self._bar_score(image)
+        if score is not None and self.report_visible is not None and self.report_visible(image):
+            return None
+        return score
+
     def deployment_bar_visible(self, image: np.ndarray) -> bool:
         """Recognize the two deployment controls while the Tatari count changes."""
-        return image.shape[:2] == (960, 540) and all(
-            anchor.match(image) is not None for anchor in self.anchors[1:]
-        )
+        return self._bar_score(image) is not None
+
+    def deployment_ready(self, image: np.ndarray) -> bool:
+        return self.detect(image) is not None
 
 
 class GameHomeBattleDetector:
@@ -173,9 +186,20 @@ class CampaignRetryDetector:
         self.button = ButtonMatcher.from_file(
             reference_path, (0.97, 1.0, 1.03), 0.8, roi=Rect(50, 760, 300, 130)
         )
-        self.report_title = TemplateMatcher.from_file(
-            reference_path.with_name("battle_report_title.png"),
+        title_path = reference_path.with_name("battle_report_title.png")
+        title = cv2.imread(str(title_path))
+        if title is None:
+            raise FileNotFoundError(title_path)
+        self.report_title = TemplateMatcher(
+            title,
             (0.97, 1, 1.03), 0.85, roi=Rect(15, 107, 510, 108),
+        )
+        # The enemy lineup can cover the middle of the title during deployment.
+        self.report_left = TemplateMatcher(
+            title[4:-4, 5:77], (0.97, 1, 1.03), 0.85, roi=Rect(15, 107, 130, 108)
+        )
+        self.report_right = TemplateMatcher(
+            title[4:-4, 388:437], (0.97, 1, 1.03), 0.85, roi=Rect(390, 107, 150, 108)
         )
         self.report_button = TemplateMatcher.from_file(
             reference_path.with_name("report_retry_button.png"),
@@ -186,9 +210,21 @@ class CampaignRetryDetector:
         if image.shape[:2] != (960, 540):
             return None
         match = self.button.match(image)
-        if match is not None:
-            return match.rect.center
-        if self.report_title.match(image) is None:
+        return match.rect.center if match is not None else self.report_retry(image)
+
+    def report_visible(self, image: np.ndarray) -> bool:
+        if image.shape[:2] != (960, 540):
+            return False
+        left = self.report_left.match(image)
+        right = self.report_right.match(image) if left is not None else None
+        return (
+            left is not None and right is not None
+            and abs(left.rect.y - right.rect.y) <= 5
+            and abs(right.rect.x - left.rect.x - 383) <= 15
+        )
+
+    def report_retry(self, image: np.ndarray) -> Point | None:
+        if image.shape[:2] != (960, 540) or self.report_title.match(image) is None:
             return None
         match = self.report_button.match(image)
         if match is None:

@@ -390,19 +390,19 @@ def test_campaign_replay_both_modes_on_same_stage(tmp_path, runtime, monkeypatch
     area[44:][area[44:, :, 0] > 200] = (245, 222, 105)
     assert runtime.pinball.television(defeat)[0] == "defeat"
     report = capture("fixtures/campaign_pinball_defeat_report.png")
+    overlap = capture("fixtures/campaign_47-25_report_over_deployment.jpg")
 
     monkeypatch.setattr(
         runner, "AdbClient", lambda *_: SimpleNamespace(display_density=lambda: 480)
     )
     monkeypatch.setattr(runner, "CampaignCardCache", lambda *_: object())
-    monkeypatch.setattr("gametool.features.campaign.retry.time.sleep", lambda _: None)
     events, taps, teams = [], [], []
     control = DesktopControl()
     monkeypatch.setattr(control.stop_event, "wait", lambda _: False)
     frames = iter(
-        [deployment, battle, tv, defeat, report, deployment]
+        [deployment, battle, tv, defeat, report, report, overlap, overlap, deployment, deployment]
         if enabled
-        else [deployment, battle, report, deployment, deployment]
+        else [deployment, battle, report, report, overlap, overlap, deployment, deployment]
     )
     sequence = (Frame(image, 0.0, index) for index, image in enumerate(frames, 1))
     source = SimpleNamespace(

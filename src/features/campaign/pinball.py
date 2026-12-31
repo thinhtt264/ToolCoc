@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from gametool.core import Frame, InputController, Point
 from gametool.features.campaign.pinball_vision import TVState
-from gametool.features.campaign.retry import CampaignLossTracker
+from gametool.features.campaign.retry import CampaignLossTracker, CampaignRetry
 from gametool.features.campaign.runtime import CampaignRuntime
 from gametool.features.campaign.selection import match_in_range
 from gametool.features.campaign.transitions import TransitionHints
@@ -43,6 +43,7 @@ class PinballSession:
         self.protect_home = False
         self.home_since: float | None = None
         self.action = _Action()
+        self.retry = CampaignRetry()
         self.popup = _Action()
         self.popup_since: float | None = None
         self.gold_since: float | None = None
@@ -66,6 +67,7 @@ class PinballSession:
     def deployment(self, code: str, runtime: CampaignRuntime) -> None:
         """Only a readable deployment confirms a retry and its actual destination."""
         self.action = _Action()
+        self.retry = CampaignRetry()
         self.deadline = None
         self.next_stage = None
         self.last_tv = None
@@ -156,7 +158,7 @@ class PinballSession:
             close = vision.popup_close(image)
             # If logcat misses the pop, two new unobstructed frames can confirm dismissal.
             if close is None and (
-                runtime.home.deployment_bar_visible(image) or vision.television(image) is not None
+                runtime.home.deployment_ready(image) or vision.television(image) is not None
             ):
                 if hints.observe_gift(False, (frame.timestamp, frame.index)):
                     return True
@@ -182,23 +184,21 @@ class PinballSession:
             self.last_tv = None
             return True  # Re-read the TV on a fresh frame after dismissal.
 
-        if runtime.home.deployment_bar_visible(image):
-            return False
-        if self.deadline is not None and now >= self.deadline:
-            raise RuntimeError("Hết thời gian xác nhận màn Chiến dịch từ Pinball")
         # The report can leave a dimmed but still matchable TV behind it.
-        retry = runtime.retry_button.detect(image)
-        if retry is not None:
+        attempts = self.retry.attempts
+        waiting, destination = self.retry.step(frame, now, runtime, controller)
+        if destination is not None or (not waiting and runtime.home.deployment_ready(image)):
+            return False
+        if waiting:
             self.last_tv = None
             self.gold_since = None
-            if not self.tracker.awaiting_retry:
-                self.deadline = now + 15
-            self.tracker.awaiting_retry = True
             self.protect_home = True
-            if self.action.tap("Thử Lại", now, retry, controller):
-                self.deadline = now + 15
+            if self.retry.attempts > attempts:
+                self.tracker.awaiting_retry = True
                 emit({"event": "campaign_pinball", "message": "Đang xác nhận ải sau Thử Lại"})
             return True
+        if self.deadline is not None and now >= self.deadline:
+            raise RuntimeError("Hết thời gian xác nhận màn Chiến dịch từ Pinball")
         if self.tracker.awaiting_retry:
             return True
         tv = vision.television(image)

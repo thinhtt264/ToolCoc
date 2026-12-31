@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 import time
+from dataclasses import dataclass
 
 from gametool.desktop.adapters import AdbClient
 from gametool.features.campaign.metrics import measure
@@ -16,6 +17,15 @@ VIEW_PATTERN = re.compile(
 )
 
 INSTANCE_PATTERN = re.compile(rb"""instanceId["\s:=]+["']?(-?\d+)""")
+
+
+@dataclass
+class TransitionTap:
+    attempts: int = 0
+    checked_at: float | None = None
+
+    def ready(self, now: float) -> bool:
+        return self.attempts < 3 and (self.checked_at is None or now - self.checked_at >= 2)
 
 
 def game_build(adb: AdbClient) -> str | None:
