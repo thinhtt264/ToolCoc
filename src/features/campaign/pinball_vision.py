@@ -69,11 +69,6 @@ class PinballDetector:
         hues = hsv[:, :, 0][hsv[:, :, 2] > 180]
         self.gold_hue = int(hues.min()) - 3, int(hues.max()) + 4
 
-        self.gift = TemplateMatcher.from_file(
-            root / "txui_shop_selfselected_add.png",
-            tuple(i / 100 for i in range(8, 33)),
-            0.84,
-        )
         close = _sprite(assets / "common/btn_close.png")
         close_mask = _sprite(assets / "common/btn_close_mask.png")
         self.close = TemplateMatcher(
@@ -81,15 +76,7 @@ class PinballDetector:
             (0.6, 0.7, 0.8, 0.9, 1, 1.1),
             0.79,
             mask=close_mask,
-            roi=Rect(368, 32, 172, 284),
-        )
-        # Use the text only. The direct defeat button is white, the report one is yellow.
-        retry = _sprite(assets / "campaign/retry_button.png")
-        self.retry_text = TemplateMatcher(
-            retry[12:57, 62:185, :3],
-            (0.8, 0.9, 0.95, 1, 1.05, 1.1),
-            0.76,
-            roi=Rect(15, 660, 510, 295),
+            roi=Rect(423, 24, 117, 125),
         )
 
     def return_button(self, image: np.ndarray) -> Point | None:
@@ -125,36 +112,10 @@ class PinballDetector:
             return "defeat", center
         return "unknown", center
 
-    def report_retry(self, image: np.ndarray) -> Point | None:
-        # Skip the text pyramid when the lower screen has no yellow button.
-        sample = image[660:955:4, 15:525:4]
-        yellow = cv2.inRange(
-            cv2.cvtColor(sample, cv2.COLOR_BGR2HSV), (12, 110, 165), (37, 255, 255)
-        )
-        if cv2.countNonZero(yellow) < 60:
-            return None
-        match = self.retry_text.match(image)
-        if match is None:
-            return None
-        hsv = cv2.cvtColor(match.rect.crop(image), cv2.COLOR_BGR2HSV)
-        if np.mean(cv2.inRange(hsv, (12, 110, 165), (37, 255, 255)) > 0) < 0.32:
-            return None
-        return match.rect.center
-
-    def gift_popup(self, image: np.ndarray, hinted: bool) -> tuple[bool, Point | None]:
-        # Cheap half-size search before masked matching. A log entry alone never authorizes a tap.
-        area = cv2.resize(image[170:825, 40:500], (230, 328), interpolation=cv2.INTER_AREA)
-        gift = self.gift.best(area)
-        if gift is None or gift.score < (0.78 if hinted else self.gift.threshold):
-            return False, None
-        patch = gift.rect.crop(area)
-        yellow = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (14, 120, 165), (36, 255, 255))
-        if np.mean(yellow > 0) < 0.14:
-            return False, None
+    def popup_close(self, image: np.ndarray) -> Point | None:
+        """Find the close button of a popup already identified by logcat."""
         close = self.close.best(image)
-        if close is None or close.score < (self.close.threshold if hinted else 0.85):
-            return True, None
+        if close is None or close.score < self.close.threshold:
+            return None
         rect = close.rect
-        if rect.center.y >= 170 + 2 * gift.rect.center.y:
-            return True, None
-        return True, Point(rect.center.x + rect.w // 6, rect.center.y - rect.h // 6)
+        return Point(rect.center.x + rect.w // 6, rect.center.y - rect.h // 6)

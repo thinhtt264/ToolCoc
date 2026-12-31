@@ -480,9 +480,8 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
 
     runtime = SimpleNamespace(
         pinball=SimpleNamespace(
-            gift_popup=lambda *args: (False, None),
+            popup_close=lambda *_: None,
             television=lambda image: None,
-            report_retry=lambda image: None,
         ),
         home=SimpleNamespace(
             deployment_bar_visible=lambda image: image is deployment.image,

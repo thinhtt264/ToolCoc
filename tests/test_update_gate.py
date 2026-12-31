@@ -1,6 +1,7 @@
 import tkinter as tk
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from gametool.ui import event_pump, updates
@@ -24,10 +25,11 @@ def window(collect_tk_cycles, monkeypatch, tmp_path):
     except tk.TclError:
         pytest.skip("Tk display unavailable")
     root.withdraw()
+    destroy = root.destroy
     try:
         yield GameToolWindow(root)
     finally:
-        root.destroy()
+        destroy()
 
 
 def starts(window):
@@ -90,6 +92,8 @@ def test_treasure_stops_and_install_waits_for_capture_exit(window, monkeypatch, 
     monkeypatch.setattr(treasure_hunt, "track", track)
     applied = []
     monkeypatch.setattr(window.updates, "apply_assets", lambda path, root: applied.append(path))
+    monkeypatch.setattr(updates, "subprocess", SimpleNamespace(Popen=Mock()))
+    monkeypatch.setattr(window.root, "destroy", Mock())
     archive = tmp_path / "assets.zip"
     window.treasure_button.invoke()
     try:
@@ -113,6 +117,73 @@ def test_treasure_stops_and_install_waits_for_capture_exit(window, monkeypatch, 
     window.treasure_button.configure(state="normal")
     window.treasure_button.invoke()
     assert not window._treasure_tracking()
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_assets_update_relaunches_without_success_dialog(window, monkeypatch, tmp_path, frozen):
+    archive = tmp_path / "assets.zip"
+    lock = UpdateLock(tmp_path)
+    actions = []
+
+    def apply_assets(path, root):
+        assert (path, root) == (archive, tmp_path)
+        actions.append("apply")
+
+    def launch(args, *, env):
+        assert lock.active()
+        if frozen:
+            assert args == ["GameTool.exe", "--after-update"]
+            assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+        else:
+            assert args == ["python", "-m", "gametool.gui", "--after-update"]
+        actions.append("launch")
+
+    def close():
+        assert lock.active()
+        actions.append("close")
+
+    executable = "GameTool.exe" if frozen else "python"
+    monkeypatch.setattr(updates, "sys", SimpleNamespace(executable=executable, frozen=frozen))
+    monkeypatch.setattr(updates, "subprocess", SimpleNamespace(Popen=launch))
+    monkeypatch.setattr(window.updates, "apply_assets", apply_assets)
+    monkeypatch.setattr(window.root, "destroy", close)
+    dialog = Mock()
+    monkeypatch.setattr(updates.messagebox, "showinfo", dialog)
+    window._update_lock.acquire()
+
+    updates.handle_event(window, {"event": "update_ready", "kind": "assets", "path": archive})
+
+    dialog.assert_not_called()
+    assert actions == ["apply", "launch", "close"]
+    assert window._restarting
+    assert not lock.active()
+
+
+def test_failed_assets_relaunch_can_retry_without_reinstalling(window, monkeypatch, tmp_path):
+    lock = UpdateLock(tmp_path)
+    archive = tmp_path / "assets.zip"
+    apply_assets = Mock()
+    launch = Mock(side_effect=[OSError("cannot relaunch"), None])
+    close = Mock()
+    error_dialog = Mock()
+    monkeypatch.setattr(window.updates, "apply_assets", apply_assets)
+    monkeypatch.setattr(updates, "subprocess", SimpleNamespace(Popen=launch))
+    monkeypatch.setattr(window.root, "destroy", close)
+    monkeypatch.setattr(updates.messagebox, "showerror", error_dialog)
+    window._update_lock.acquire()
+
+    updates.handle_event(window, {"event": "update_ready", "kind": "assets", "path": archive})
+
+    error_dialog.assert_called_once()
+    close.assert_not_called()
+    assert not lock.active()
+    assert all(button.instate(["disabled"]) for button in starts(window))
+    window.update_button.invoke()
+
+    apply_assets.assert_called_once_with(archive, tmp_path)
+    assert launch.call_count == 2
+    close.assert_called_once()
+    assert not lock.active()
 
 
 def test_installer_waits_for_worker_and_never_unlocks_before_exit(window, monkeypatch, tmp_path):
@@ -221,6 +292,8 @@ def test_late_worker_done_does_not_skip_wait_for_campaign_preload(window, tmp_pa
     window._campaign_preload = SimpleNamespace(is_alive=loading.is_set)
     applied = []
     monkeypatch.setattr(window.updates, "apply_assets", lambda path, root: applied.append(path))
+    monkeypatch.setattr(updates, "subprocess", SimpleNamespace(Popen=Mock()))
+    monkeypatch.setattr(window.root, "destroy", Mock())
     archive = tmp_path / "assets.zip"
     window.worker = SimpleNamespace(is_alive=lambda: True)
     updates.handle_event(window, {"event": "update_downloading", "kind": "assets"})

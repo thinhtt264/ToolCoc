@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,38 +59,32 @@ def test_current_sprites_locate_tv_and_auto_return_only(runtime):
         state, point = vision.television(image)
         assert state == expected and 25 < point.x < 140 and 755 < point.y < 850
         assert vision.return_button(image) is None
-        assert vision.gift_popup(image, True) == (False, None)
-        assert not vision.report_retry(image)
+        assert not runtime.retry_button.detect(image)
 
 
-def test_report_yellow_retry_requires_matching_text(runtime):
+def test_popup_close_targets_upper_right_of_x(runtime):
     vision = runtime.pinball
-    defeat = capture("fixtures/campaign_defeat.png")
-    assert runtime.retry_button.detect(defeat)
-    assert vision.report_retry(defeat) is None
-    report = np.zeros_like(defeat)
-    button = cv2.imread("assets/campaign/retry_button.png")
-    button[button[:, :, 1] > 150] = (20, 214, 255)
-    h, w = button.shape[:2]
-    report[810 : 810 + h, 260 : 260 + w] = button
-    assert vision.report_retry(report) is not None
-    report[810 : 810 + h, 260 : 260 + w] = (20, 214, 255)
-    assert vision.report_retry(report) is None
+    pack = capture("fixtures/campaign_pinball_fishing_pack.png")
+    assert vision.popup_close(pack) == Point(513, 53)
+
+    no_close = pack.copy()
+    no_close[24:98, 470:540] = 0
+    assert vision.popup_close(no_close) is None
 
 
-def test_popup_requires_both_markers_and_avoids_warning(runtime):
-    vision = runtime.pinball
-    image = np.zeros((960, 540, 3), np.uint8)
-    gift = cv2.imread("assets/campaign/pinball/txui_shop_selfselected_add.png")
-    image[300:414, 210:324] = cv2.resize(gift, (114, 114), interpolation=cv2.INTER_AREA)
-    assert vision.gift_popup(image, True) == (True, None)
-    image[82:132, 430:487] = cv2.imread("assets/common/btn_close.png")
-    image[110:124, 430:446] = 245
-    for hint in (True, False):
-        present, point = vision.gift_popup(image, hint)
-        assert present and 458 < point.x < 480 and 87 < point.y < 107
-    image[300:414, 210:324] = 0
-    assert vision.gift_popup(image, True) == (False, None)
+def test_yellow_retry_requires_both_report_title_and_button(runtime):
+    report = capture("fixtures/campaign_pinball_defeat_report.png")
+    matcher = runtime.retry_button
+    assert matcher.detect(report) == Point(313, 844)
+    assert matcher.detect(capture("fixtures/campaign_defeat.png")) is not None
+
+    no_title = report.copy()
+    no_title[105:215] = 0
+    assert matcher.detect(no_title) is None
+
+    no_retry = report.copy()
+    no_retry[815:875, 245:381] = (0, 204, 255)
+    assert matcher.detect(no_retry) is None
 
 
 def test_log_push_pop_scoped_to_pid_device_and_instance():
@@ -163,7 +158,11 @@ def session(runtime):
     taps, events = [], []
     hints = TransitionHints(SimpleNamespace(serial="one"))
 
-    def step(image, seconds, *, timestamp=None):
+    hints.next_poll = float("inf")
+
+    def step(image, seconds, *, timestamp=None, log=None):
+        if log is not None:
+            hints.parse(log)
         stamp = seconds if timestamp is None else timestamp
         return state.step(
             Frame(image, stamp, int(stamp)),
@@ -201,29 +200,101 @@ def test_return_tv_transient_gold_missing_tv_and_boss(session):
     assert step(boss, 14) and len(taps) == 3
 
 
-def test_idle_tv_popup_interruption_and_bounded_attempts(session, runtime, monkeypatch):
+def popup_log(now, *views):
+    lines = [
+        f"{stamp} 51 7 I [igame]: [ed.ViewManager] {action} view: "
+        f'"ed.{view}" [instanceId: {instance}]'
+        for stamp, action, view, instance in views
+    ]
+    return "\n".join(["51", *lines, "51", str(now)]).encode()
+
+
+def test_popup_identity_comes_from_logcat_and_clicks_are_bounded(session, runtime, monkeypatch):
     state, taps, step = session
-    image = capture("campaign_captures/game_home_avd.png")
-    monkeypatch.setattr(runtime.pinball, "television", lambda _: ("battle", Point(75, 800)))
-    for now in (1, 500, 1200):
-        assert step(image, now)
+    pack = capture("fixtures/campaign_pinball_fishing_pack.png")
+    no_close = np.zeros_like(pack)
+    push = (100.001, "push", "PetSelectGiftMainView", 7)
+    assert not step(pack, 1)  # A close button alone cannot identify a popup.
+    assert step(no_close, 2, log=popup_log(101, push))
     assert not taps
-    monkeypatch.setattr(runtime.pinball, "gift_popup", lambda *_: (True, Point(465, 90)))
-    assert step(image, 1201)
-    assert step(image, 1202)
-    assert step(image, 1203)
-    monkeypatch.setattr(runtime.pinball, "gift_popup", lambda *_: (False, None))
-    monkeypatch.setattr(runtime.pinball, "television", lambda _: ("defeat", Point(75, 800)))
-    assert step(image, 1204)
-    assert taps == [Point(465, 90)] * 2
-    assert step(image, 1205)
-    assert taps[-1] == Point(75, 800)
-    assert not state.tracker.pending_losses
-    monkeypatch.setattr(runtime.pinball, "gift_popup", lambda *_: (True, Point(465, 90)))
-    for now in (1206, 1208, 1210):
-        assert step(image, now)
+    for now in (3, 4, 5, 7):
+        assert step(pack, now)
+    assert taps == [Point(513, 53)] * 3
     with pytest.raises(RuntimeError, match="đóng quà"):
-        step(image, 1212)
+        step(pack, 9)
+    assert state.tracker.pending_losses is None
+
+
+def test_unknown_view_logs_instance_after_tatari_and_stays_open(session):
+    _, taps, step = session
+    battle = capture("fixtures/campaign_36-69_battle.png")
+    pack = capture("fixtures/campaign_pinball_fishing_pack.png")
+    push = (100.001, "push", "PetSelectGiftMainView", 7)
+    other = (100.6, "push", "UnknownOfferView", 8)
+    log = popup_log(101, push, other)
+    assert step(battle, 1)
+    assert step(pack, 14, log=popup_log(101, push))
+    assert step(pack, 15, log=log)
+    assert taps == [Point(266, 907), Point(513, 53)]
+    with pytest.raises(RuntimeError, match="Hết thời gian"):
+        step(pack, 18)
+
+    hints = TransitionHints(SimpleNamespace(serial="one"))
+    hints.parse(log)
+    assert not hints.gift_on_top
+    assert hints.popup_diagnostics()["last_unmatched_push"] == {
+        "view": "ed.UnknownOfferView",
+        "instanceId": 8,
+    }
+    pop = (101.4, "pop", "UnknownOfferView", 8)
+    hints.parse(popup_log(102, push, other, pop))
+    assert hints.gift_on_top
+    assert hints.popup_diagnostics()["recent_views"][-1] == {
+        "action": "pop",
+        "view": "ed.UnknownOfferView",
+        "instanceId": 8,
+        "age_ms": 600,
+    }
+
+
+def test_worker_error_saves_view_and_instance_from_logcat(tmp_path, runtime, monkeypatch):
+    from gametool.desktop.session import DesktopControl
+    from gametool.features.campaign import runner
+
+    frame = Frame(capture("fixtures/campaign_pinball_fishing_pack.png"), 0.0, 1)
+    source = SimpleNamespace(
+        start=lambda: None,
+        stop=lambda: None,
+        raw_width=1080,
+        raw_height=1920,
+        latest=lambda: frame,
+    )
+    log = popup_log(101, (100.1, "push", "UnknownOfferView", 42)) + b"\n"
+    adb = SimpleNamespace(display_density=lambda: 480, _run=lambda *_a, **_kw: log)
+    monkeypatch.setattr(runner, "AdbClient", lambda *_: adb)
+    monkeypatch.setattr(runner, "AdbFrameSource", lambda _: source)
+    monkeypatch.setattr(runner, "AdbInput", lambda *_: None)
+    monkeypatch.setattr(runner, "CampaignCardCache", lambda *_: object())
+
+    def time_out(*_args):
+        raise RuntimeError("Hết thời gian xác nhận màn Chiến dịch từ Pinball")
+
+    monkeypatch.setattr(PinballSession, "step", time_out)
+    runner.run_campaign(
+        DesktopControl(),
+        lambda _: None,
+        cache=SimpleNamespace(get=lambda: runtime),
+        return_to_pinball=True,
+        device=(tmp_path / "adb", "one", "AVD"),
+        output=tmp_path,
+        retry_after_error=False,
+    )
+    rows = [json.loads(row) for row in (tmp_path / "errors.jsonl").read_text().splitlines()]
+    assert rows[-1]["logcat"]["last_unmatched_push"] == {
+        "view": "ed.UnknownOfferView",
+        "instanceId": 42,
+    }
+    assert "ViewManager" not in json.dumps(rows[-1]["logcat"])
 
 
 def test_report_loss_waits_for_deployment_and_watch_requires_actual_progress(
@@ -234,10 +305,7 @@ def test_report_loss_waits_for_deployment_and_watch_requires_actual_progress(
     team = formation_signature(runtime.formation("67-16", 1))
     tracker.enter("67-16")
     tracker.started(team)
-    report = np.zeros((960, 540, 3), np.uint8)
-    monkeypatch.setattr(
-        runtime.pinball, "report_retry", lambda img: Point(320, 830) if img is report else None
-    )
+    report = capture("fixtures/campaign_pinball_defeat_report.png")
     assert step(report, 1)
     assert step(report, 2)
     assert tracker.count(team) == 0
@@ -321,12 +389,7 @@ def test_campaign_replay_both_modes_on_same_stage(tmp_path, runtime, monkeypatch
     cv2.putText(area, "That bai", (6, 53), 0, 0.88, (255, 111, 184), 3)
     area[44:][area[44:, :, 0] > 200] = (245, 222, 105)
     assert runtime.pinball.television(defeat)[0] == "defeat"
-    report = (defeat // 2).copy()
-    assert runtime.pinball.television(report) is not None
-    button = cv2.imread("assets/campaign/retry_button.png")
-    button[button[:, :, 1] > 150] = (20, 214, 255)
-    h, w = button.shape[:2]
-    report[810 : 810 + h, 260 : 260 + w] = button
+    report = capture("fixtures/campaign_pinball_defeat_report.png")
 
     monkeypatch.setattr(
         runner, "AdbClient", lambda *_: SimpleNamespace(display_density=lambda: 480)
@@ -339,7 +402,7 @@ def test_campaign_replay_both_modes_on_same_stage(tmp_path, runtime, monkeypatch
     frames = iter(
         [deployment, battle, tv, defeat, report, deployment]
         if enabled
-        else [deployment, battle, capture("fixtures/campaign_defeat.png"), deployment, deployment]
+        else [deployment, battle, report, deployment, deployment]
     )
     sequence = (Frame(image, 0.0, index) for index, image in enumerate(frames, 1))
     source = SimpleNamespace(

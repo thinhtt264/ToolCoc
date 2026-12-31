@@ -67,7 +67,7 @@ def check_startup(
 
 def run_startup_gate() -> bool:
     if "--after-update" in sys.argv:
-        # Inno Setup launches the new executable just before it exits.
+        # The installer or the updating app may still be holding the lock.
         lock = UpdateLock(data_root())
         deadline = time.monotonic() + INSTALLER_EXIT_TIMEOUT_S
         while lock.active() and time.monotonic() < deadline:

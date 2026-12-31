@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import threading
 import traceback
 from tkinter import messagebox
@@ -17,6 +20,9 @@ if TYPE_CHECKING:
 
 def check_updates(self: GameToolWindow, manual: bool, public_keys: list[bytes]) -> None:
     if self._update_in_progress or self.update_button.instate(["disabled"]):
+        return
+    if self._assets_restart_pending:
+        self._apply_update(retry_restart=True)
         return
     if not public_keys:
         if manual:
@@ -76,12 +82,10 @@ def _download_update(self: GameToolWindow, kind: str) -> None:
         handle_event(self, {"event": "update_error", "message": str(error)})
 
 
-def _apply_update(self: GameToolWindow) -> None:
-    if getattr(self, "_pending_update", None) is None:
+def _apply_update(self: GameToolWindow, *, retry_restart: bool = False) -> None:
+    pending = getattr(self, "_pending_update", None)
+    if pending is None and not retry_restart:
         return
-    pending = self._pending_update
-    assert pending is not None
-    kind, path = pending
     workers = (self.worker, self._campaign_preload)
     if any(worker is not None and worker.is_alive() for worker in workers):
         return
@@ -90,20 +94,24 @@ def _apply_update(self: GameToolWindow) -> None:
     self._pending_update = None
     self.update_button.configure(state="disabled", text="Đang cài đặt...")
     try:
-        if kind == "assets":
-            self.updates.apply_assets(path, data_root())
-            self.version_var.set(
-                f"GameTool v{__version__} · Dữ liệu v{self.assets_installer.current_version()}"
-            )
-            self.update_button.configure(text="Cần mở lại GameTool")
-            messagebox.showinfo(
-                "Đã cập nhật dữ liệu", "Hãy đóng và mở lại GameTool để tiếp tục.", parent=self.root
-            )
-        elif kind == "app":
-            WindowsInstaller(lock=self._update_lock).apply(path)
-            self._restarting = True
-            self.root.destroy()
-            return
+        if retry_restart and self._update_lock is not None:
+            self._update_lock.acquire()
+        if pending is not None:
+            kind, path = pending
+            if kind == "assets":
+                self.updates.apply_assets(path, data_root())
+                self._assets_restart_pending = True
+                version = self.assets_installer.current_version()
+                self.version_var.set(f"GameTool v{__version__} · Dữ liệu v{version}")
+            elif kind == "app":
+                WindowsInstaller(lock=self._update_lock).apply(path)
+            else:
+                return
+        if self._assets_restart_pending:
+            self.update_button.configure(text="Đang mở lại GameTool...")
+            _launch_updated_app()
+        self._restarting = True
+        self.root.destroy()
     except Exception as error:  # noqa: BLE001 - keep current installation on update failure
         handle_event(self, {
             "event": "update_error", "message": str(error), "traceback": traceback.format_exc()
@@ -111,6 +119,17 @@ def _apply_update(self: GameToolWindow) -> None:
     finally:
         if self._update_lock is not None:
             self._update_lock.release()
+
+
+def _launch_updated_app() -> None:
+    args = [sys.executable]
+    env = None
+    if getattr(sys, "frozen", False):
+        env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+    else:
+        args.extend(["-m", "gametool.gui"])
+    # The new window waits for the old window to close and release the update lock.
+    subprocess.Popen([*args, "--after-update"], env=env)
 
 
 def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
@@ -175,11 +194,14 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
                     **({"traceback": event["traceback"]} if "traceback" in event else {}),
                 },
             )
-            self.update_button.configure(state="normal", text="Thử lại")
+            retry_label = "Thử mở lại" if self._assets_restart_pending else "Thử lại"
+            self.update_button.configure(state="normal", text=retry_label)
             self.cancel_update_button.configure(state="disabled")
             self.append_log("Cập nhật lỗi", event["message"])
             message = event["message"]
-            if self._update_blocked:
+            if self._assets_restart_pending:
+                message += "\nBấm Thử mở lại để dùng dữ liệu vừa cập nhật."
+            elif self._update_blocked:
                 message += "\nHãy thử lại hoặc đóng và mở lại GameTool để tiếp tục."
             messagebox.showerror("Cập nhật lỗi", message, parent=self.root)
         case "assets_applied":

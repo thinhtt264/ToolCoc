@@ -173,6 +173,7 @@ class GameToolWindow:
             self.messages.put,
         )
         self._pending_update: tuple[str, Any] | None = None
+        self._assets_restart_pending = False
         self._restarting = False
         self._donate_popup: tk.Toplevel | None = None
         self._donate_popup_seen = False

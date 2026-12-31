@@ -152,20 +152,28 @@ class PinballSession:
         image = frame.image
         vision = runtime.pinball
         hints.poll()
-        present, close = vision.gift_popup(image, hints.gift is not None)
-        if hints.observe_gift(present, (frame.timestamp, frame.index)) and not present:
-            return True
-        if present:
-            self.gold_since = None
-            self.gold_frames = 0
-            self.next_stage = None
-            if self.popup_since is None:
-                self.popup_since = now
-            if now - self.popup_since >= 15:
-                raise RuntimeError("Không đóng được Tuyển Chọn Tatari Mới")
-            if close and self.popup.tap("đóng quà", now, close, controller):
-                emit({"event": "campaign_pinball", "message": "Đang đóng Tuyển Chọn Tatari Mới"})
-            return True
+        if hints.gift_on_top:
+            close = vision.popup_close(image)
+            # If logcat misses the pop, two new unobstructed frames can confirm dismissal.
+            if close is None and (
+                runtime.home.deployment_bar_visible(image) or vision.television(image) is not None
+            ):
+                if hints.observe_gift(False, (frame.timestamp, frame.index)):
+                    return True
+            else:
+                hints.observe_gift(True, (frame.timestamp, frame.index))
+                self.gold_since = None
+                self.gold_frames = 0
+                self.next_stage = None
+                if self.popup_since is None:
+                    self.popup_since = now
+                if now - self.popup_since >= 15:
+                    raise RuntimeError("Không đóng được Tuyển Chọn Tatari Mới")
+                if close and self.popup.tap("đóng quà", now, close, controller):
+                    emit(
+                        {"event": "campaign_pinball", "message": "Đang đóng Tuyển Chọn Tatari Mới"}
+                    )
+                return True
         if self.popup_since is not None:
             if self.deadline is not None:
                 self.deadline += now - self.popup_since
@@ -179,7 +187,7 @@ class PinballSession:
         if self.deadline is not None and now >= self.deadline:
             raise RuntimeError("Hết thời gian xác nhận màn Chiến dịch từ Pinball")
         # The report can leave a dimmed but still matchable TV behind it.
-        retry = runtime.retry_button.detect(image) or vision.report_retry(image)
+        retry = runtime.retry_button.detect(image)
         if retry is not None:
             self.last_tv = None
             self.gold_since = None

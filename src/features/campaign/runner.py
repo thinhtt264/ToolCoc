@@ -70,12 +70,17 @@ def run_campaign(
     runtime = None
     loss_tracker = _tracker
     pinball = _pinball
+    hints: TransitionHints | None = None
     last_frame = None
     frame_log: CampaignFrameLog | None = None
 
     def emit(event: dict[str, Any], exception: Exception | None = None) -> None:
-        measure("action", name=event["event"])
-        if event["event"].startswith("campaign_"):
+        name = event["event"]
+        measure("action", name=name)
+        if pinball and hints and (exception is not None or name.endswith("_timeout")):
+            hints.poll(force=True)
+            event = {**event, "logcat": hints.popup_diagnostics()}
+        if name.startswith("campaign_"):
             write_log_event(output, event, exception)
         publish_worker_event(publish, output, event, exception)
 

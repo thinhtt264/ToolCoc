@@ -167,21 +167,35 @@ class CampaignContinueDetector:
 
 
 class CampaignRetryDetector:
-    """Find only the Thử Lại button on a campaign defeat screen."""
+    """Find Thử Lại on either the direct defeat screen or the battle report."""
 
     def __init__(self, reference_path: Path):
-        reference = cv2.imread(str(reference_path))
-        if reference is None:
-            raise FileNotFoundError(reference_path)
-        self.button = ButtonMatcher(reference, (0.97, 1.0, 1.03), 0.8, roi=Rect(50, 760, 300, 130))
+        self.button = ButtonMatcher.from_file(
+            reference_path, (0.97, 1.0, 1.03), 0.8, roi=Rect(50, 760, 300, 130)
+        )
+        self.report_title = TemplateMatcher.from_file(
+            reference_path.with_name("battle_report_title.png"),
+            (0.97, 1, 1.03), 0.85, roi=Rect(15, 107, 510, 108),
+        )
+        self.report_button = TemplateMatcher.from_file(
+            reference_path.with_name("report_retry_button.png"),
+            (0.97, 1, 1.03), 0.86, roi=Rect(145, 775, 325, 129),
+        )
 
     def detect(self, image: np.ndarray) -> Point | None:
         if image.shape[:2] != (960, 540):
             return None
         match = self.button.match(image)
+        if match is not None:
+            return match.rect.center
+        if self.report_title.match(image) is None:
+            return None
+        match = self.report_button.match(image)
         if match is None:
             return None
-        return Point(match.rect.x + match.rect.w // 2, match.rect.y + match.rect.h // 2)
+        hsv = cv2.cvtColor(match.rect.crop(image), cv2.COLOR_BGR2HSV)
+        yellow = cv2.inRange(hsv, (12, 110, 165), (37, 255, 255))
+        return match.rect.center if np.mean(yellow > 0) >= 0.45 else None
 
 
 class CampaignUnlockDetector:
