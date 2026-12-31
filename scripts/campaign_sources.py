@@ -1,9 +1,11 @@
 """Developer-only campaign data downloads. Never imported by the game runtime."""
 
+import gzip
 import json
 import re
 import ssl
 import time
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -22,18 +24,102 @@ STAGES_PATTERN = re.compile(r'data-stages="([\d,]+)"')
 ID_PATTERN = re.compile(r' id="([^"]+)"')
 
 
-def fetch(url, headers=None):
+def _download(url, headers=None):
     request = Request(url, headers={"User-Agent": "GameTool/2", **(headers or {})})
     for attempt in range(3):
         try:
             with urlopen(
                 request, timeout=30, context=ssl.create_default_context(cafile=certifi.where())
             ) as response:
-                return response.read().decode()
-        except OSError:
-            if attempt == 2:
+                body = response.read()
+                if response.headers.get("Content-Encoding") == "gzip":
+                    body = gzip.decompress(body)
+                return body.decode(), response.headers.get("ETag")
+        except OSError as error:
+            if attempt == 2 or isinstance(error, HTTPError) and error.code == 304:
                 raise
             time.sleep(1 + attempt)
+
+
+def fetch(url, headers=None):
+    return _download(url, headers)[0]
+
+
+def stageguidehub(previous):
+    headers = {"Accept-Encoding": "gzip"}
+    if previous.get("etag"):
+        headers["If-None-Match"] = previous["etag"]
+    try:
+        body, etag = _download("https://stageguidehub.com/data/campaign.json", headers)
+    except HTTPError as error:
+        if error.code == 304 and previous.get("etag"):
+            return previous
+        raise
+    data = json.loads(body)
+    if not data["characters"] or not data["stages"]:
+        raise ValueError("Empty StageGuideHub catalog")
+    return {
+        "etag": etag,
+        "characters": data["characters"],
+        "stages": data["stages"],
+        "campaignRangeStages": data["campaignRangeStages"],
+        "members": previous.get("members", {}),
+    }
+
+
+def _member_pages(stage):
+    page, seen = 1, set()
+    while True:
+        query = urlencode({"stage": "campaign/" + stage.replace("-", "/"), "page": page})
+        time.sleep(0.5)
+        result = json.loads(fetch("https://stageguidehub.com/api/lineups?" + query))
+        items = result["lineups"]
+        if (
+            result["page"] != page
+            or result["offset"] != len(seen)
+            or not isinstance(result["hasNext"], bool)
+            or not isinstance(items, list)
+            or (not items and result["hasNext"])
+        ):
+            raise ValueError(f"Incomplete StageGuideHub page for {stage}")
+        for item in items:
+            if not item["id"] or item["id"] in seen:
+                raise ValueError(f"Repeated StageGuideHub lineup for {stage}")
+            seen.add(item["id"])
+            # References already come from campaign.json. Don't snapshot player profiles.
+            if item["evidence"] == "member":
+                fields = ("id", "board", "reviewedBoard", "level", "rows", "columns", "date")
+                row = {key: item[key] for key in fields if key in item}
+                if item.get("screenshot"):
+                    row["screenshot"] = True
+                yield row
+        if not result["hasNext"]:
+            return
+        page += 1
+
+
+def stageguide_members(stages, checkpoint=None):
+    """Only checkpoint complete stages so a failed page can be retried safely."""
+    done = {}
+    if checkpoint and checkpoint.exists():
+        done = json.loads(checkpoint.read_text(encoding="utf-8"))
+
+    def save():
+        draft = checkpoint.with_suffix(".tmp")
+        draft.write_text(json.dumps(done), encoding="utf-8")
+        draft.replace(checkpoint)
+
+    try:
+        for number, stage in enumerate(stages, 1):
+            if stage not in done:
+                done[stage] = list(_member_pages(stage))
+                if checkpoint and number % 25 == 0:
+                    save()
+                    print(f"StageGuideHub API {number}/{len(stages)}", flush=True)
+    finally:
+        if checkpoint:
+            save()
+    return done
 
 
 def tatatool():

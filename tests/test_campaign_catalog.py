@@ -162,3 +162,193 @@ def test_import_requires_every_fetched_chapter_and_preserves_empty_ones(builder)
     with pytest.raises(ValueError, match="Missing Critter"):
         builder.validate_chapters({"formations": [], "chapters": old["chapters"]}, old)
     builder.validate_chapters(old, old)
+
+
+@pytest.fixture
+def guide():
+    return {
+        "characters": {
+            "charflutter": {"family": "Ashlarva", "tier": 3, "name": "Charflutter"},
+            "hellhound": {"family": "Pyropup", "tier": 3, "name": "Hellhound"},
+        },
+        "stages": {
+            "34-21": [
+                {"board": {"0": "charflutter:glitter"}, "level": 900},
+                {"reviewedBoard": {"24": "hellhound"}, "capturedStage": "34-25", "level": 800},
+                {"screenshot": "image"},
+            ],
+            "34-23": [{"board": {"6": "charflutter"}}],
+        },
+        "campaignRangeStages": {"34-22": "34-21", "34-23": "34-21"},
+        "members": {"34-21": [{"id": "player", "board": {"12": "hellhound"}}]},
+    }
+
+
+def test_stageguidehub_merges_layouts_and_keeps_original_recommendations(builder, guide):
+    from gametool.tatari_assets import TatariCatalog
+
+    catalog = TatariCatalog(Path(__file__).resolve().parents[1] / "assets")
+    original = ("critter", "id", 34, [21], 700, [(1, 1, "Firecoil")])
+    rows = [original, *builder.stageguide_records(guide, catalog)]
+    stages, rejected = builder.merge(rows, catalog)
+    assert not rejected
+    assert set(stages) == {(34, 21), (34, 22), (34, 23)}
+    assert [level for _, level in stages[34, 21]] == [700, 800, 0]
+    assert stages[34, 21][1][0][24] == ("Pyropup", 3)
+    assert stages[34, 21][2][0][12] == ("Pyropup", 3)
+    assert [level for _, level in stages[34, 22]] == [900, 800]
+    assert stages[34, 22][0][0][0] == ("Ashlarva", 3)
+    assert len(stages[34, 23]) == 1
+    assert stages[34, 23][0][0][6] == ("Ashlarva", 3)
+    assert builder.merge(reversed(rows), catalog)[0] == stages
+
+
+def test_stageguidehub_quarantines_whole_unknown_or_inconsistent_boards(builder, guide):
+    from gametool.tatari_assets import TatariCatalog
+
+    catalog = TatariCatalog(Path(__file__).resolve().parents[1] / "assets")
+    guide["characters"]["hellhound"]["tier"] = 1
+    guide["stages"]["34-21"].append({"board": {"0": "charflutter", "1": "unknown"}})
+    guide["stages"]["34-21"].append({"board": {"25": "charflutter"}})
+    stages, rejected = builder.merge(builder.stageguide_records(guide, catalog), catalog)
+    assert len(stages[34, 21]) == 1
+    assert len(rejected) == 7
+    assert all(row[0] == "stageguidehub" for row in rejected)
+
+
+def test_stageguidehub_conditional_download_preserves_members(builder, guide, monkeypatch):
+    import json
+    from urllib.error import HTTPError
+
+    import campaign_sources
+
+    class Response:
+        def __init__(self):
+            self.headers = {"ETag": '"first"'}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return json.dumps({**guide, "dojo": {"other": []}}).encode()
+
+    def download(request, **kwargs):
+        if request.get_header("If-none-match") == '"first"':
+            raise HTTPError(request.full_url, 304, "", {}, None)
+        return Response()
+
+    monkeypatch.setattr(campaign_sources, "urlopen", download)
+    first = campaign_sources.stageguidehub({})
+    assert "dojo" not in first
+    first["members"] = guide["members"]
+    assert campaign_sources.stageguidehub(first) == first
+    assert campaign_sources.stageguidehub(guide)["members"] == guide["members"]
+
+
+def test_stageguidehub_members_page_resume_and_ignore_profile_data(builder, tmp_path, monkeypatch):
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    import campaign_sources
+
+    def fetch(url):
+        query = parse_qs(urlsplit(url).query)
+        page = int(query["page"][0])
+        stage = query["stage"][0]
+        if stage == "campaign/34/22":
+            raise OSError("offline")
+        item = {"id": "ref", "evidence": "post_clear"}
+        if page == 2:
+            item = {"id": "x", "evidence": "member", "board": {"1": "hellhound"}, "avatar": "url"}
+        return json.dumps(
+            {"page": page, "offset": page - 1, "hasNext": page == 1, "lineups": [item]}
+        )
+
+    monkeypatch.setattr(campaign_sources.time, "sleep", lambda _: None)
+    monkeypatch.setattr(campaign_sources, "fetch", fetch)
+    checkpoint = tmp_path / "progress.json"
+    with pytest.raises(OSError, match="offline"):
+        campaign_sources.stageguide_members(["34-21", "34-22"], checkpoint)
+    empty = '{"page":1,"offset":0,"hasNext":false,"lineups":[]}'
+    monkeypatch.setattr(campaign_sources, "fetch", lambda url: empty)
+    members = campaign_sources.stageguide_members(["34-21", "34-22"], checkpoint)
+    assert members == {"34-21": [{"id": "x", "board": {"1": "hellhound"}}], "34-22": []}
+
+
+def test_stageguidehub_fails_closed_on_repeated_page_or_broken_range(builder, guide, monkeypatch):
+    import campaign_sources
+    from gametool.tatari_assets import TatariCatalog
+
+    catalog = TatariCatalog(Path(__file__).resolve().parents[1] / "assets")
+    guide["campaignRangeStages"]["34-24"] = "34-99"
+    with pytest.raises(ValueError, match="34-99"):
+        list(builder.stageguide_records(guide, catalog))
+    monkeypatch.setattr(campaign_sources.time, "sleep", lambda _: None)
+    page = '{"page":1,"offset":0,"hasNext":true,"lineups":[{"id":"ref","evidence":"post_clear"}]}'
+    monkeypatch.setattr(campaign_sources, "fetch", lambda url: page)
+    with pytest.raises(ValueError, match="34-21"):
+        campaign_sources.stageguide_members(["34-21"])
+
+
+def test_sync_includes_guide_and_replays_old_and_new_snapshots_offline(
+    builder, guide, monkeypatch, tmp_path
+):
+    import gzip
+    import json
+    import sys
+
+    assets = tmp_path / "assets"
+    (assets / "campaign").mkdir(parents=True)
+    catalog = builder.TatariCatalog(Path(__file__).resolve().parents[1] / "assets")
+    monkeypatch.setattr(builder, "TatariCatalog", lambda _: catalog)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "campaign_seed.json").write_text("[]")
+    monkeypatch.setattr(builder, "__file__", str(scripts / "build_campaign.py"))
+    data = {
+        "tatatool": {
+            "coverage": [{"chapter": 1, "stages": [1], "teams": 1}],
+            "formations": [
+                {
+                    "chapter": 1,
+                    "stages": [1],
+                    "level": 8,
+                    "id": "a",
+                    "cells": [{"r": 1, "c": 1, "t": "a"}],
+                },
+            ],
+            "tatari": [{"id": "a", "family": "Ashlarva", "name": "Charflutter", "tier": 3}],
+        },
+        "critter": {"formations": [[1, [1], "b", None, ["Charflutter"] + [None] * 24]]},
+        "bundled": [],
+    }
+    old = tmp_path / "old.gz"
+    old.write_bytes(gzip.compress(json.dumps(data).encode()))
+    monkeypatch.setattr(sys, "argv", ["sync", "--snapshot", str(old)])
+    builder.main()
+    monkeypatch.setattr(builder, "tatatool", lambda: data["tatatool"])
+    monkeypatch.setattr(builder, "critter", lambda: data["critter"])
+    monkeypatch.setattr(builder, "stageguidehub", lambda prev: {**guide, "members": {}})
+    monkeypatch.setattr(builder, "stageguide_members", lambda stages: guide["members"])
+    monkeypatch.setattr(sys, "argv", ["sync", "--stageguide-stage", "34-21"])
+    builder.main()
+    target = assets / "campaign/formations.bin"
+    expected = target.read_bytes()
+    provider = BundledFormationProvider(assets, catalog)
+    try:
+        assert provider.get(34, 21).variants == 3
+        assert provider.get(34, 22).variants == 2
+    finally:
+        provider.close()
+    snapshot = tmp_path / "output/campaign-research/snapshot.json.gz"
+    snapshot.unlink()
+    monkeypatch.setattr(sys, "argv", ["sync"])
+    builder.main()
+    assert target.read_bytes() == expected
+    monkeypatch.setattr(builder, "stageguidehub", lambda prev: pytest.fail("unexpected network"))
+    monkeypatch.setattr(sys, "argv", ["sync", "--snapshot", str(snapshot)])
+    builder.main()
+    assert target.read_bytes() == expected

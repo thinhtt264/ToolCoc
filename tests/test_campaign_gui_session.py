@@ -415,11 +415,11 @@ def test_campaign_gui_rebuilds_when_next_stage_recommends_new_formation(
 
 
 @pytest.mark.parametrize(
-    "manual, expected, fail_once, start_variant",
-    [(False, 9, False, 0), (True, 3, False, 0), (False, 9, True, 0), (False, 9, False, 1)],
+    "manual, fail_once, start_variant",
+    [(False, False, 0), (True, False, 0), (False, True, 0), (False, False, 1)],
 )
 def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
-    tmp_path, monkeypatch, manual, expected, fail_once, start_variant
+    tmp_path, monkeypatch, manual, fail_once, start_variant
 ):
     from gametool.features.campaign import runner as gui
 
@@ -436,6 +436,10 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
 
     def load(stage, variant=0):
         return FormationLookup(provider.get(35, 36, variant), "local", ())
+
+    total = load("35-36").variants
+    assert total >= 3
+    expected = 3 if manual else 3 * total
 
     def deploy(frame, lookup, *args, **kwargs):
         nonlocal fail_once
@@ -541,7 +545,7 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     assert sum(e["event"] == "campaign_manual_ready" for e in events) == (3 if manual else 0)
     assert len(battles) == expected
     assert len(taps) == expected + 1
-    order = [(start_variant + i) % 3 for i in range(expected // 3)]
+    order = [(start_variant + i) % total for i in range(expected // 3)]
     assert rebuilt == [formation_signature(load("35-36", i)) for i in order]
     assert old.read_text() == original
 
@@ -690,7 +694,9 @@ def test_campaign_gui_does_not_start_battle_after_failed_first_rebuild(tmp_path,
         monkeypatch.setattr(tab.messagebox, "showerror", lambda title, msg, **kw: dialogs.append(msg))
         assert tab.handle_event(window, alerts[0])
         assert len(dialogs) == 1
-        assert all(x in dialogs[0] for x in ("35-35", "1/3", "Charflutter T3", "Frostique T3"))
+        assert all(
+            x in dialogs[0] for x in ("35-35", f"1/{lookup.variants}", "Charflutter T3", "Frostique T3")
+        )
         return
     assert deployments == [True, True]
     assert sum(item["event"] == "campaign_worker_retry" for item in window.messages.queue) == 1

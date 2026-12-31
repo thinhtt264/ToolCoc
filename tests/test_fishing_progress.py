@@ -173,9 +173,16 @@ def test_fishing_init_accepts_production_bait_before_casting(fixture, expected):
     assert len(taps) == 1
 
 
-def test_fishing_init_confirms_bait_before_casting():
+@pytest.mark.parametrize(
+    ("fixture", "bait", "multiplier"),
+    [
+        ("fishing_pause_bait_532.png", 532, 1),
+        ("fishing_multiplier_x200_pause.png", 3040, 200),
+    ],
+)
+def test_fishing_init_confirms_bait_before_casting(fixture, bait, multiplier):
     root = Path(__file__).resolve().parents[1]
-    home = cv2.imread(str(root / "tests/fixtures/fishing_pause_bait_532.png"))
+    home = cv2.imread(str(root / "tests/fixtures" / fixture))
     assert home is not None
     taps = []
 
@@ -203,12 +210,13 @@ def test_fishing_init_confirms_bait_before_casting():
     runner.process(Frame(home, 0.1, 2))
 
     assert runner.paused_reason is None
-    assert runner.bait_budget.remaining == 532
+    assert runner.bait_budget.remaining == bait
+    assert [e["value"] for e in runner.events if e["event"] == "fishing_multiplier"] == [multiplier]
     assert len(taps) == 1
     clock.value = 0.2
     runner.process(Frame(home, 0.2, 3))
 
-    assert runner.bait_budget.remaining == 532
+    assert runner.bait_budget.remaining == bait
     assert len(taps) == 1
     assert len([event for event in runner.events if event["event"] == "bait_count" and not event["estimated"]]) == 1
 
@@ -362,6 +370,23 @@ def test_fishing_bait_reader_reads_three_digit_multiplier():
     image = cv2.copyMakeBorder(badge, 17, 0, 153, 0, cv2.BORDER_CONSTANT)
 
     assert FishingBaitReader().multiplier(image, Rect(0, 0, 156, 156)) == 100
+
+
+@pytest.mark.parametrize("offset", [-2, 0, 2])
+def test_fishing_multiplier_reads_wide_leading_digit_with_cast_offset(offset):
+    image = cv2.imread(str(Path(__file__).parent / "fixtures/fishing_multiplier_x200_pause.png"))
+    assert image is not None
+    assert FishingBaitReader().multiplier(image, Rect(189 + offset, 703, 156, 156)) == 200
+
+
+@pytest.mark.parametrize("missing_column", [24, 36])
+def test_fishing_multiplier_rejects_partial_three_digit_badge(missing_column):
+    badge = cv2.imread(str(Path(__file__).parent / "fixtures/fishing_multiplier_100.png"))
+    assert badge is not None
+    badge[:, missing_column : missing_column + 10] = 0
+    image = cv2.copyMakeBorder(badge, 17, 0, 153, 0, cv2.BORDER_CONSTANT)
+
+    assert FishingBaitReader().multiplier(image, Rect(0, 0, 156, 156)) is None
 
 
 def test_fishing_budget_uses_game_multiplier_and_stops_at_or_below_limit():

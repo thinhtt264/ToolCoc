@@ -1680,6 +1680,8 @@ def test_campaign_waiting_for_bar_keeps_current_status():
 
 @pytest.mark.usefixtures("collect_tk_cycles")
 def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, monkeypatch):
+    from dataclasses import replace
+
     from gametool.features.campaign.formations import resolve_campaign_positions
     from gametool.ui import event_pump
     from gametool.ui.tabs.campaign import tab
@@ -1704,16 +1706,19 @@ def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, 
         monkeypatch.setattr(window.campaign_runtime_cache, "get", lambda: runtime)
         monkeypatch.setattr(window, "_start_checked_worker", lambda *_: None)
         editor = window._campaign_editor
-        editor.load("35-36", load("35-36"))
+        first = load("35-36")
+        total = first.variants
+        assert total >= 3
+        editor.load("35-36", first)
         event_pump.handle_event(window, {"event": "worker_done"})
         previous.invoke()
-        assert "Đội 3/3" in window.campaign_stage_var.get()
+        assert f"Đội {total}/{total}" in window.campaign_stage_var.get()
         following.invoke()
-        assert "Đội 1/3" in window.campaign_stage_var.get()
+        assert f"Đội 1/{total}" in window.campaign_stage_var.get()
         following.invoke()
         second = load("35-36", 1)
         assert editor.active_lookup() == second
-        assert window.campaign_stage_var.get() == f"Màn 35-36 · Đội 2/3 · {second.formation.level}"
+        assert window.campaign_stage_var.get() == f"Màn 35-36 · Đội 2/{total} · {second.formation.level}"
         for row, units in zip(window.campaign_cells, second.formation.board, strict=True):
             for cell, unit in zip(row, units, strict=True):
                 assert bool(cell.cget("image")) == (unit is not None)
@@ -1724,12 +1729,12 @@ def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, 
         window.worker = SimpleNamespace(is_alive=lambda: True)
         tab.handle_event(window, {
             "event": "campaign_formation", "chapter": 35, "stage": 36, "variant": 2,
-            "variants": 3, "level": second.formation.level, "source_url": "", "errors": [],
+            "variants": total, "level": second.formation.level, "source_url": "", "errors": [],
         })
         assert window.campaign_customize_button.instate(["disabled"])
         following.invoke()
         assert "Lượt sau" in window.campaign_stage_var.get()
-        assert "Đội 3/3" in window.campaign_stage_var.get()
+        assert f"Đội 3/{total}" in window.campaign_stage_var.get()
         assert editor.active_lookup() == second
         assert editor.preview_lookup() == load("35-36", 2)
         previous.invoke()
@@ -1745,7 +1750,8 @@ def test_campaign_arrows_preview_before_start_and_during_manual_pause(tmp_path, 
         event_pump.handle_event(window, {"event": "worker_done"})
         assert editor.active_lookup() == second
         assert "Lượt sau" not in window.campaign_stage_var.get()
-        editor.load("1-1", load("1-1"))
+        single = load("1-1")
+        editor.load("1-1", replace(single, formation=replace(single.formation, variants=1)))
         event_pump.handle_event(window, {"event": "worker_done"})
         assert previous.instate(["disabled"]) and following.instate(["disabled"])
     finally:

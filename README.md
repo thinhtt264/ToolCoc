@@ -122,13 +122,24 @@ JSON vào terminal. Bấm Ctrl+C để dừng. Ảnh và chẩn đoán nằm tro
 
 ### Cập nhật kho đội hình dành cho developer
 
-Chạy `rtk bun run campaign:sync` khi muốn tải lại dữ liệu công khai
-từ [TaTaTool](https://tatatoolvn.com/vuot-ai) và [Critter Formations](https://critterformations.com/).
-Đóng tool trước khi thay asset trên Windows. Lệnh gộp cả dữ liệu cục bộ trong
-`scripts/campaign_seed.json`, loại đội trùng family và vị trí, kiểm tra từng biến thể
-rồi thay tệp nhị phân. Các đội xếp theo cấp đề xuất giảm dần, sau đó theo bố cục.
-Không có thứ tự ưu tiên theo website. Thêm nguồn ở `scripts/campaign_sources.py`
-và chuyển về cùng cấu trúc bản ghi trong `scripts/build_campaign.py`.
+Đóng tool trước khi thay asset trên Windows. Chạy `rtk bun run campaign:sync` để tải
+[TaTaTool](https://tatatoolvn.com/vuot-ai), [Critter Formations](https://critterformations.com/)
+và [dữ liệu Campaign của StageGuideHub](https://stageguidehub.com/data/campaign.json).
+Lệnh dùng lại dữ liệu StageGuideHub khi ETag chưa đổi và giữ các đội thành viên đã lưu
+trong snapshot. Nếu chưa có cache StageGuideHub và số đội giảm so với tệp đóng gói,
+lệnh tự tra API cho các màn bị thiếu. Có thể chủ động cập nhật bài đăng thành viên qua API.
+
+- `rtk bun run campaign:sync -- --stageguide-stage 34-21` cập nhật thêm màn 34-21.
+  Lặp lại `--stageguide-stage` để chọn nhiều màn.
+- `rtk bun run campaign:sync -- --full` duyệt toàn bộ 80 chương, mỗi chương 80 màn.
+  Lệnh này cần hàng nghìn request. Nếu bị ngắt, chạy lại cùng lệnh để tiếp tục từ
+  `output/campaign-research/stageguidehub-progress.json`. Tệp tự xóa khi cập nhật thành công.
+
+StageGuideHub dùng `board` hoặc `reviewedBoard`, bỏ qua bài chỉ có ảnh. Chỉ dùng
+`campaignRangeStages` khi màn chưa có mục riêng. Đội thành viên chỉ áp dụng cho màn đã đăng.
+Mỗi màn giữ một đội cho mỗi bố cục family và vị trí, kể cả khi khác tier, glitter hay level.
+Các đội từ TaTaTool, Critter Formations và `scripts/campaign_seed.json` giữ thứ tự cũ.
+Đội mới của StageGuideHub nối sau, cũng xếp theo cấp giảm dần rồi theo bố cục.
 
 Xem các đội bị loại tại `output/campaign-research/rejected.json`. Để dựng lại từ dữ liệu
 đã tải, dùng `rtk bun run campaign:sync -- --snapshot output/campaign-research/snapshot.json.gz`.

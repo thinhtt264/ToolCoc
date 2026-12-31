@@ -9,11 +9,12 @@ import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from campaign_sources import critter, tatatool
+from campaign_sources import critter, stageguide_members, stageguidehub, tatatool
 from gametool.features.campaign.formations import BundledFormationProvider
 from gametool.tatari_assets import TatariCatalog
 
 LEVEL_PATTERN = re.compile(r"(?:Lv\.\s*)?(\d+)")
+GUIDE_STAGE_PATTERN = re.compile(r"([1-9]\d{0,2})-([1-9]\d?)")
 
 
 def tatatool_name(unit, catalog):
@@ -27,6 +28,47 @@ def tatatool_name(unit, catalog):
     elif (unit["id"], name) == ("lullely", "Lullely"):
         name = "Lullelly"
     return local.name if local and local.name.casefold() == name.casefold() else None
+
+
+def guide_stage(code):
+    match = GUIDE_STAGE_PATTERN.fullmatch(code)
+    if not match or int(match[2]) > 80:
+        raise ValueError(f"Invalid StageGuideHub stage {code}")
+    return int(match[1]), int(match[2])
+
+
+def stageguide_records(guide, catalog):
+    names = {}
+    for slug, unit in guide["characters"].items():
+        local = catalog.get(unit["family"], unit["tier"])
+        if local and local.name.casefold() == unit["name"].casefold():
+            names[slug] = local.name
+
+    stages = guide["stages"]
+    aliases = guide["campaignRangeStages"]
+    members = guide.get("members", {})
+    for code in sorted(stages.keys() | aliases.keys() | members.keys()):
+        chapter, stage = guide_stage(code)
+        # Explicit stages override range references. Never expand member submissions.
+        target = code if code in stages else aliases.get(code, code)
+        if target not in stages and code in aliases:
+            raise ValueError(f"Missing StageGuideHub range target {target}")
+        rows = stages.get(target, []) + members.get(code, [])
+        for index, row in enumerate(rows):
+            item = f"{code}/{row.get('id') or row.get('source') or index}"
+            board = row.get("board")
+            if board is None:
+                board = row.get("reviewedBoard")
+            if board is None and row.get("screenshot"):
+                continue
+            if not isinstance(board, dict) or (row.get("rows", 5), row.get("columns", 5)) != (5, 5):
+                raise ValueError(f"Invalid StageGuideHub board {item}")
+            cells = []
+            for position, token in board.items():
+                r, c = divmod(int(position), 5)
+                name = names.get(token.removesuffix(":glitter"))
+                cells.append((r + 1, c + 1, name or f"unresolved:{token}"))
+            yield "stageguidehub", item, chapter, [stage], row.get("level"), cells
 
 
 def records(data, catalog):
@@ -59,6 +101,8 @@ def records(data, catalog):
             row["level"],
             grid([cell for line in row["board"] for cell in line]),
         )
+    if "stageguidehub" in data:
+        yield from stageguide_records(data["stageguidehub"], catalog)
 
 
 def grid(board):
@@ -105,13 +149,13 @@ def merge(rows, catalog):
         level = int(match[1]) if match else 0
         for stage in stages:
             choices = by_stage[chapter, stage]
-            # Keep one complete source board. Compare tiers only within identical layouts.
-            value = (not level, board, level)
+            # Append new layouts without changing the original team's tier, level or order.
+            value = (source == "stageguidehub", not level, board, level)
             choices[key] = min(choices.get(key, value), value)
     return {
         stage: [
-            (v[1], v[2])
-            for _, v in sorted(options.items(), key=lambda pair: (-pair[1][2], pair[0]))
+            (v[2], v[3])
+            for _, v in sorted(options.items(), key=lambda pair: (pair[1][0], -pair[1][3], pair[0]))
         ]
         for stage, options in by_stage.items()
     }, rejected
@@ -152,23 +196,29 @@ def validate_chapters(current, previous):
         raise ValueError("Missing Critter chapter in download")
 
 
+def reduced_stages(stages, assets, catalog):
+    if not (assets / "campaign/formations.bin").exists():
+        return []
+    previous = BundledFormationProvider(assets, catalog)
+    try:
+        previous.preload()
+        return [
+            (c, s)
+            for c in range(1, previous.chapters + 1)
+            for s in range(1, previous.width + 1)
+            if (prior := previous.get(c, s)) and len(stages.get((c, s), ())) < prior.variants
+        ]
+    finally:
+        previous.close()
+
+
 def publish(stages, assets, catalog, *, allow_fewer_variants=False):
     target = assets / "campaign/formations.bin"
-    if target.exists():
-        previous = BundledFormationProvider(assets, catalog)
-        try:
-            previous.preload()
-            for c in range(1, previous.chapters + 1):
-                for s in range(1, previous.width + 1):
-                    prior = previous.get(c, s)
-                    if prior is None:
-                        continue
-                    if (c, s) not in stages:
-                        raise ValueError(f"Lost coverage for {c}-{s}")
-                    if not allow_fewer_variants and len(stages[c, s]) < prior.variants:
-                        raise ValueError(f"Lost variants for {c}-{s}. Check the source snapshot.")
-        finally:
-            previous.close()
+    for c, s in reduced_stages(stages, assets, catalog):
+        if not stages.get((c, s)):
+            raise ValueError(f"Lost coverage for {c}-{s}")
+        if not allow_fewer_variants:
+            raise ValueError(f"Lost variants for {c}-{s}. Check the source snapshot.")
     with tempfile.TemporaryDirectory(dir=target.parent) as directory:
         root = Path(directory)
         draft = root / "campaign/formations.bin"
@@ -196,33 +246,79 @@ def publish(stages, assets, catalog, *, allow_fewer_variants=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshot", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--snapshot", type=Path)
+    mode.add_argument(
+        "--stageguide-stage",
+        action="append",
+        metavar="CHAPTER-STAGE",
+        help="Refresh member submissions for one stage (repeatable)",
+    )
+    mode.add_argument(
+        "--full",
+        action="store_true",
+        help="Also refresh StageGuideHub member submissions for every stage (slow, resumable)",
+    )
     parser.add_argument(
         "--allow-fewer-variants",
         action="store_true",
         help="Accept a reviewed reduction in variant count without dropping any stage",
     )
     args = parser.parse_args()
+    for code in args.stageguide_stage or ():
+        try:
+            guide_stage(code)
+        except ValueError as error:
+            parser.error(str(error))
     root = Path(__file__).resolve().parents[1]
     assets = root / "assets"
     output = root / "output/campaign-research"
     output.mkdir(parents=True, exist_ok=True)
     snapshot = output / "snapshot.json.gz"
+    checkpoint = output / "stageguidehub-progress.json"
     if args.snapshot:
         data = json.loads(gzip.decompress(args.snapshot.read_bytes()))
     else:
+        previous = json.loads(gzip.decompress(snapshot.read_bytes())) if snapshot.exists() else {}
+        guide = stageguidehub(previous.get("stageguidehub", {}))
+        if args.full:
+            # The Campaign picker includes 80 x 80 stages, even those without references.
+            codes = [f"{c}-{s}" for c in range(1, 81) for s in range(1, 81)]
+            guide["members"].update(stageguide_members(codes, checkpoint))
+        elif args.stageguide_stage:
+            guide["members"].update(stageguide_members(args.stageguide_stage))
+        guide["members"] = {k: v for k, v in guide["members"].items() if v}
         data = {
             "tatatool": tatatool(),
             "critter": critter(),
+            "stageguidehub": guide,
             "bundled": json.loads(
                 (root / "scripts/campaign_seed.json").read_text(encoding="utf-8")
             ),
         }
-        if snapshot.exists():
-            previous = json.loads(gzip.decompress(snapshot.read_bytes()))
+        if previous:
             validate_chapters(data["critter"], previous["critter"])
     catalog = TatariCatalog(assets)
     stages, rejected = merge(records(data, catalog), catalog)
+    if not args.snapshot and not args.full and not previous.get("stageguidehub"):
+        # A fresh checkout has the published boards but no local cache of member submissions.
+        missing = [
+            f"{c}-{s}"
+            for c, s in reduced_stages(stages, assets, catalog)
+            if f"{c}-{s}" not in (args.stageguide_stage or ())
+        ]
+        if missing:
+            guide["members"].update(stageguide_members(missing))
+            stages, rejected = merge(records(data, catalog), catalog)
+    if "stageguidehub" in data:
+        guide = data["stageguidehub"]
+        print(
+            "StageGuideHub:",
+            len(guide["stages"]),
+            "stages,",
+            sum(map(len, guide.get("members", {}).values())),
+            "member submissions",
+        )
     (output / "rejected.json").write_text(json.dumps(rejected, indent=2), encoding="utf-8")
     if not data["critter"]["formations"] or any(
         (row["chapter"], stage) not in stages
@@ -236,6 +332,8 @@ def main():
             draft = Path(folder) / snapshot.name
             draft.write_bytes(gzip.compress(json.dumps(data).encode(), mtime=0))
             draft.replace(snapshot)
+        if args.full:
+            checkpoint.unlink(missing_ok=True)
     print(
         len(stages),
         "stages,",

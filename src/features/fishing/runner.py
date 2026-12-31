@@ -210,7 +210,7 @@ class FishingBaitReader:
             (
                 (int(x), int(y), int(width), int(height))
                 for x, y, width, height, area in stats[1:count]
-                if 14 <= x <= 42
+                if 14 <= x + width / 2 <= 46
                 and 8 <= y <= 16
                 and area >= 20
                 and 4 <= width <= 16
@@ -220,8 +220,13 @@ class FishingBaitReader:
         )
         if not 1 <= len(glyphs) <= 3:
             return None
+        # The digits are centered at x=30 with a 12 px pitch. Check each center
+        # so a wide leading digit fits and a missing zero can't turn x100 into x10.
+        first_center = 30 - 6 * (len(glyphs) - 1)
         digits = []
-        for x, y, width, height in glyphs:
+        for index, (x, y, width, height) in enumerate(glyphs):
+            if abs(x + width / 2 - (first_center + 12 * index)) > 3:
+                return None
             # The multiplier uses one mask, without the counter's cross-threshold vote.
             digit = self._digit(binary[y : y + height, x : x + width], min_margin=0.02)
             if digit is None:
