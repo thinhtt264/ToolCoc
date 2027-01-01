@@ -12,14 +12,14 @@ if TYPE_CHECKING:
 
 
 class CampaignRetryTimeout(RuntimeError):
-    """The report or the clean deployment screen never settled."""
+    """The retry button or the clean deployment screen never settled."""
 
 
 @dataclass
 class CampaignRetry:
     started_at: float | None = None
     last_click_at: float | None = None
-    report_point: Point | None = None
+    retry_candidate: tuple[Point, bool] | None = None
     deployment_stage: tuple[int, int] | None = None
     last_frame: tuple[float, int] | None = None
     attempts: int = 0
@@ -41,8 +41,8 @@ class CampaignRetry:
         clicked_at = self.last_click_at
         if now - (clicked_at if clicked_at is not None else self.started_at) >= 15:
             if clicked_at is None:
-                raise CampaignRetryTimeout("Hết thời gian chờ Báo Cáo Trận Đấu sẵn sàng để Thử Lại")
-            raise CampaignRetryTimeout("Hết thời gian chờ Báo Cáo Trận Đấu đóng và bàn triển khai ổn định")
+                raise CampaignRetryTimeout("Hết thời gian chờ nút Thử Lại sẵn sàng")
+            raise CampaignRetryTimeout("Hết thời gian chờ màn kết quả đóng và bàn triển khai ổn định")
 
         key = frame.timestamp, frame.index
         if key == self.last_frame:
@@ -52,19 +52,28 @@ class CampaignRetry:
         if stage is not None and stage == self.deployment_stage:
             self.started_at = None
             self.last_click_at = None
-            self.report_point = None
+            self.retry_candidate = None
             self.deployment_stage = None
             self.attempts = 0
             return False, f"{stage[0]}-{stage[1]}"
         self.deployment_stage = stage
 
         point = None
-        if not runtime.home.deployment_bar_visible(image):
+        is_report = False
+        if not deployment and not runtime.home.deployment_bar_visible(image):
             point = runtime.retry_button.report_retry(image)
-        previous = self.report_point
-        self.report_point = point
+            is_report = point is not None
+            # Give a report time to open before using the direct defeat button.
+            if (
+                point is None and now - self.started_at >= 2
+                and not runtime.retry_button.report_visible(image)
+            ):
+                point = runtime.retry_button.detect(image)
+        previous, previous_is_report = self.retry_candidate or (None, False)
+        self.retry_candidate = (point, is_report) if point is not None else None
         if (
             point is not None and previous is not None
+            and is_report == previous_is_report
             and abs(point.x - previous.x) <= 12 and abs(point.y - previous.y) <= 12
             and self.attempts < 3
             and (clicked_at is None or now - clicked_at >= 2)
@@ -72,7 +81,7 @@ class CampaignRetry:
             controller.tap(point)
             self.attempts += 1
             self.last_click_at = now
-            self.report_point = None
+            self.retry_candidate = None
         return True, None
 
 

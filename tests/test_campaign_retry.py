@@ -72,28 +72,45 @@ def test_retry_waits_for_report_and_rejects_overlapped_deployment(runtime):
     assert taps == [Point(313, 844)]
 
 
-def test_retry_clicks_again_only_after_the_report_is_reconfirmed(runtime):
-    report = image("campaign_pinball_defeat_report.png")
+@pytest.mark.parametrize(
+    "result, point, delay",
+    [
+        ("campaign_pinball_defeat_report.png", Point(313, 844), 0),
+        ("campaign_defeat_retry_unverified.png", Point(196, 831), 2),
+    ],
+)
+def test_retry_clicks_again_only_after_the_button_is_reconfirmed(runtime, result, point, delay):
+    screen = image(result)
     clean = image("campaign_stage_28-26_top_title.png")
     taps = []
     controller = SimpleNamespace(tap=taps.append)
     retry = CampaignRetry()
-    for index, now in enumerate((1, 1.5, 2, 2.5, 3.5), 1):
-        assert retry.step(Frame(report, now, index), now, runtime, controller) == (True, None)
-        assert len(taps) == (0 if index == 1 else 1 if index < 5 else 2)
-    assert retry.step(Frame(clean, 4, 6), 4, runtime, controller) == (True, None)
-    assert retry.step(Frame(clean, 5, 7), 5, runtime, controller) == (False, "28-26")
+    if delay:
+        assert retry.step(Frame(screen, 0, 1), 0, runtime, controller) == (True, None)
+    candidate = Frame(screen, delay, 2)
+    assert retry.step(candidate, delay, runtime, controller) == (True, None)
+    assert retry.step(candidate, delay + 0.25, runtime, controller) == (True, None)
+    assert taps == []
+    for index, offset in enumerate((0.5, 1, 1.5, 2.5), 3):
+        now = delay + offset
+        assert retry.step(Frame(screen, now, index), now, runtime, controller) == (True, None)
+        assert taps == [point] * (2 if index == 6 else 1)
+    assert retry.step(Frame(clean, delay + 3, 7), delay + 3, runtime, controller) == (True, None)
+    assert retry.step(Frame(clean, delay + 4, 8), delay + 4, runtime, controller) == (False, "28-26")
 
 
 @pytest.mark.parametrize("clicked", [False, True])
 def test_retry_timeout_names_the_unconfirmed_step(runtime, clicked):
-    screen = image("campaign_pinball_defeat_report.png" if clicked else "campaign_defeat.png")
+    screen = image(
+        "campaign_pinball_defeat_report.png" if clicked
+        else "campaign_47-25_report_over_deployment.jpg"
+    )
     taps = []
     retry = CampaignRetry()
     controller = SimpleNamespace(tap=taps.append)
     retry.step(Frame(screen, 1, 1), 1, runtime, controller)
     retry.step(Frame(screen, 2, 2), 2, runtime, controller)
-    expected = "đóng và bàn triển khai" if clicked else "sẵn sàng để Thử Lại"
+    expected = "đóng và bàn triển khai" if clicked else "nút Thử Lại sẵn sàng"
     with pytest.raises(CampaignRetryTimeout, match=expected):
         retry.step(Frame(screen, 18, 3), 18, runtime, controller)
     assert len(taps) == int(clicked)

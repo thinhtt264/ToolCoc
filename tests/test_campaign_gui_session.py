@@ -408,6 +408,7 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     tmp_path, monkeypatch, fail_once, start_variant, pinball_teams
 ):
     from gametool.features.campaign import runner as gui
+    from gametool.features.campaign.vision import CampaignRetryDetector
 
     assets = Path(__file__).resolve().parents[1] / "assets"
     lookup = resolve_campaign_positions("35-35", assets)
@@ -441,7 +442,9 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
         return SimpleNamespace(frame=frame, deployed=())
 
     deployment = Frame(np.full((960, 540, 3), 1, np.uint8), 0.0, 1)
-    defeat = Frame(np.full((960, 540, 3), 2, np.uint8), 0.0, 2)
+    defeat_image = cv2.imread(str(assets.parent / "tests/fixtures/campaign_defeat_retry_unverified.png"))
+    assert defeat_image is not None
+    defeat = Frame(defeat_image, 0.0, 2)
     phase = ["defeat"]
     frame_indices = indices(1)
     taps = []
@@ -451,7 +454,15 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
     window.campaign_control = DesktopControl()
     window._campaign_editor = CampaignFormationSelection()
     window._campaign_pinball_run = pinball
-    monkeypatch.setattr(window.campaign_control.stop_event, "wait", lambda seconds: False)
+    now = 0.0
+
+    def wait(seconds):
+        nonlocal now
+        now += seconds
+        return False
+
+    monkeypatch.setattr(gui.time, "monotonic", lambda: now)
+    monkeypatch.setattr(window.campaign_control.stop_event, "wait", wait)
     if start_variant:
         window._campaign_editor.load("35-36", load("35-36", start_variant), start_variant)
 
@@ -511,11 +522,7 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
         count=SimpleNamespace(),
         game_home_battle=SimpleNamespace(detect=lambda image: None),
         auto_battle=SimpleNamespace(detect=lambda image: False),
-        retry_button=SimpleNamespace(
-            detect=lambda image: Point(196, 831) if image is defeat.image else None,
-            report_retry=lambda image: Point(196, 831) if image is defeat.image else None,
-            report_visible=lambda image: False,
-        ),
+        retry_button=CampaignRetryDetector(assets / "campaign/retry_button.png"),
         continue_button=SimpleNamespace(detect=lambda image: None),
         boss=SimpleNamespace(detect=lambda image: None),
         save_diagnosis=lambda *args: tmp_path / "diagnosis.json",
@@ -551,7 +558,7 @@ def test_campaign_gui_starts_fresh_and_rotates_after_three_losses(
         )
     assert not fail_once
     assert len(battles) == expected
-    assert len(taps) == expected + 1
+    assert taps == [Point(196, 831)] * (expected + 1)
     order = [(start_variant + i) % total for i in range(expected // 3)]
     expected_order = [i for i in order for _ in range(3)]
     if pinball and total > 1:

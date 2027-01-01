@@ -27,6 +27,14 @@ Khi áp dụng ba lệnh trên, chỉ báo hoàn tất khi cả ba trả về m�
 
 Khi điều tra lỗi từ chuỗi ảnh, xác định thao tác và thời điểm lỗi từ event trước. Chỉ mở các khung ngay trước, trong và sau thao tác đó nếu chúng giúp phân biệt nguyên nhân. Chỉ mở rộng khoảng xem khi bằng chứng còn thiếu; không mặc định quét hoặc chạy nhận dạng trên toàn bộ khung hình. Nêu rõ những khung đã dùng để kết luận.
 
+## Tái hiện lỗi và duyệt phương án sửa
+
+Khi tiếp nhận bất kỳ báo lỗi nào, thực hiện theo thứ tự sau.
+
+1. Tái hiện lỗi trên phiên bản đang điều tra trước khi sửa mã. Ghi lại cách tái hiện, kết quả thực tế và kết quả mong đợi. Nếu chưa tái hiện được, báo rõ các bước đã thử và thông tin còn thiếu.
+2. Sau khi tái hiện, báo cho người dùng nguyên nhân kèm bằng chứng, đề xuất phương án sửa và cách kiểm tra hồi quy. Nêu rõ phần nào của chẩn đoán còn là giả thuyết.
+3. Chỉ bắt đầu sửa mã sau khi người dùng duyệt phương án cho lỗi đó, kể cả khi yêu cầu ban đầu đã đề nghị sửa lỗi.
+
 ## Sửa lỗi tận gốc
 
 Khi được yêu cầu sửa lỗi, truy nguyên từ triệu chứng đến nguyên nhân gốc và sửa ở tầng sở hữu quy tắc đó. Xem xét các trường hợp khác đi qua cùng luồng, kể cả chuyển trạng thái, thử lại và dữ liệu cũ; chọn giải pháp xử lý chung dù cần refactor. Không vá riêng cho một ảnh, một màn hoặc một giá trị nếu cùng nguyên nhân còn có thể gây lỗi ở trường hợp khác. Thêm kiểm thử hồi quy cho nguyên nhân và các nhánh liên quan trước khi báo hoàn tất.
