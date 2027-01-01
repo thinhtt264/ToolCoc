@@ -4,14 +4,18 @@ import sys
 import tkinter as tk
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from functools import partial
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
+from time import monotonic
 from tkinter import ttk
 
-from gametool.desktop.session import LdWindow, pin_ldplayer
+from gametool.desktop.session import LdWindow, data_root, pin_ldplayer
+from gametool.features.treasure_hunt.assistant import Assistant
 from gametool.features.treasure_hunt.session import open_source, track
 from gametool.features.treasure_hunt.solver import Result, solve
 from gametool.features.treasure_hunt.stages import STAGES
+from gametool.features.treasure_hunt.trace import Calculation, Trace
 from gametool.features.treasure_hunt.vision import BoardObservation
 
 
@@ -71,7 +75,10 @@ def build(
     tile_images: dict[int, tk.PhotoImage] = {}
     inventory_images: list[tk.PhotoImage] = []
     poll_id: str | None = None
+    assistant = Assistant(data_root())
+    calculation = Calculation(assistant.trace, 0, None, 0.0, False)
     active = False
+    revision = ""
     manual = False
     recovering = False
 
@@ -79,9 +86,12 @@ def build(
         value = stage_picker.get()
         return int(value) - 1 if value.isdigit() else 0
 
-    def draw(result: Result | None = None, *, pending: bool = False) -> None:
+    def draw(result: Result | None = None, *, pending: bool = False) -> tuple[int, ...]:
+        recommendations = []
         nonlocal rendered_size
-        size = STAGES[stage_index()].size
+        dynamic = observation is not None and observation.yellow
+        aims = observation.aims if observation is not None else ()
+        size = 7 if dynamic else STAGES[stage_index()].size
         tile = 43
         inset = 14
         extent = size * tile + 2 * inset
@@ -125,15 +135,21 @@ def build(
             probability = probabilities[index] if probabilities else None
             if pending and probability == 1:
                 probability = None
-            recommended = (
+            if index in aims:
+                probability = 1.0
+            recommended = index in aims or (
                 not pending
+                and not aims
+                and state == "unknown"
                 and probability is not None
                 and (probability == 1 or 0 < probability == best)
             )
+            if recommended:
+                recommendations.append(index)
             palette = ("#f5ede0", "#d4efd4", "#a4d5aa", "#5eac81", "#28664f")
             level = min(4, int(probability / (best or 1) * 4)) if probability is not None else 0
             patch = patches.get(index)
-            confirmed = (
+            confirmed = index in aims or (
                 probability == 1 and result is not None and bool(result.revealed & (1 << index))
             )
             key = (state, probability, recommended, confirmed, level, patch)
@@ -148,7 +164,9 @@ def build(
                 ("#437f87", "#6eacaa"),
                 ("#6d6795", "#968bbb"),
             )[(row * 2 + col) % 3]
-            if state == "empty":
+            if state == "blocked":
+                fill, glint = "#3d504d", "#415552"
+            elif state == "empty":
                 fill, glint = "#443545", "#675063"
             elif state == "hit":
                 fill, glint = "#74518c", "#ca9bdf"
@@ -189,6 +207,8 @@ def build(
                 tags=(tag,),
             )
             cx, cy = x + tile / 2, y + tile / 2
+            if state == "blocked":
+                continue
             if patch is not None:
                 tile_images[index] = tk.PhotoImage(master=board, data=patch, format="PPM")
                 board.create_image(cx, cy, image=tile_images[index], tags=(tag,))
@@ -270,6 +290,8 @@ def build(
                     )
             if confirmed:
                 label = "100%"
+            elif dynamic and probability < 0.005:
+                label = "<1%"
             elif probability >= 0.995:
                 # A modeled placement can be forced even when an observation is wrong.
                 label = "Cao"
@@ -278,6 +300,8 @@ def build(
             board.create_text(
                 cx, cy, text=label, fill=ink, font=("TkDefaultFont", 9, "bold"), tags=(tag,)
             )
+
+        return tuple(recommendations)
 
     def show_set(_event: tk.Event[ttk.Combobox] | None = None) -> None:
         stage = STAGES[stage_index()]
@@ -297,12 +321,22 @@ def build(
             if selected >= 0
             else ()
         )
+        if observation is not None and observation.yellow:
+            summary.configure(
+                text=f"Bàn 7 × 7 · {observation.cells.count('unknown')} ô vàng · {len(observation.aims)} dấu radar · Tự dùng radar trong game"
+            )
+            shapes = ()
         if observation is not None and observation.icons:
             for data in observation.icons:
                 image = tk.PhotoImage(master=items, data=data, format="PPM")
                 inventory_images.append(image)
                 ttk.Label(items, image=image).pack(side="left", padx=(0, 3))
-            ttk.Label(items, text=f"Còn {sum(count for _, _, count in shapes)} món").pack(
+            count = (
+                len(observation.shadows)
+                if observation.yellow
+                else sum(count for _, _, count in shapes)
+            )
+            ttk.Label(items, text=f"Còn {count} món").pack(
                 side="left",
                 padx=6,
             )
@@ -349,11 +383,15 @@ def build(
             set_picker.configure(state="disabled")
         show_set()
 
-    def finish(message: str) -> None:
+    def finish(message: str, outcome: str = "stopped") -> None:
         nonlocal active, cells, job, displayed, observation, recovering
         active = False
         stop.set()
+        assistant.close()
         cancel.set()
+        if job is not None:
+            calculation.emit("discarded", reason=outcome)
+        assistant.trace.close(outcome)
         cells = None
         displayed = None
         observation = None
@@ -368,7 +406,16 @@ def build(
         status.configure(text=message)
 
     def poll() -> None:
-        nonlocal cells, job, cancel, poll_id, displayed, observation, recovering
+        nonlocal \
+            cells, \
+            job, \
+            cancel, \
+            poll_id, \
+            displayed, \
+            observation, \
+            recovering, \
+            revision, \
+            calculation
         poll_id = None
         if not active:
             return
@@ -378,16 +425,23 @@ def build(
             while True:
                 event = events.get_nowait()
                 if isinstance(event, str):
-                    finish(event)
+                    finish(event, "capture_error")
                     return
+                if received:
+                    assistant.trace.emit(
+                        "coalesced", frame=latest.stamp.frame if latest and latest.stamp else None
+                    )
                 latest = event
                 received = True
         except Empty:
             pass
-        if received and (latest != observation or recovering):
+        update = assistant.exchange.revision if assistant.exchange else ""
+        refreshed = bool(latest and latest.yellow and update != revision and not recovering)
+        revision = update
+        if refreshed or (received and (latest != observation or recovering)):
             cancel.set()
             if job is not None:
-                job.cancel()
+                calculation.emit("discarded", reason="superseded", queued=job.cancel())
             job = None
             cancel = Event()
             if latest is None:
@@ -398,16 +452,34 @@ def build(
                 poll_id = tab.after(40, poll)
                 return
             recovering = False
-            configuration_changed = observation is None or (
-                latest.stage,
-                latest.item_set,
-                latest.remaining,
-            ) != (observation.stage, observation.item_set, observation.remaining)
+            preview = monotonic()
+            calculation = Calculation(
+                assistant.trace,
+                calculation.number + 1,
+                latest.stamp,
+                preview,
+                refreshed and not received,
+            )
+            calculation.emit("ui_update", refresh=calculation.refresh)
+            configuration_changed = (
+                latest.yellow
+                or observation is None
+                or observation.yellow
+                or (
+                    latest.stage,
+                    latest.item_set,
+                    latest.remaining,
+                )
+                != (observation.stage, observation.item_set, observation.remaining)
+            )
             observation = latest
             cells = latest.cells
             if configuration_changed:
                 displayed = None
-                if latest.stage is not None:
+                if latest.yellow:
+                    stage_picker.set(str(latest.stage) if latest.stage else "Tự động")
+                    set_picker.set("")
+                elif latest.stage is not None:
                     stage_picker.current(latest.stage - 1)
                     stage = STAGES[latest.stage - 1]
                     set_picker.configure(values=[str(i) for i in range(1, len(stage.sets) + 1)])
@@ -416,7 +488,8 @@ def build(
                     else:
                         set_picker.current(latest.item_set)
                 show_set()
-            draw(displayed, pending=True)
+            hints = draw(displayed, pending=True)
+            calculation.drawn(preview, pending=True, radar=bool(latest.aims), recommended=hints)
             stage = STAGES[stage_index()]
             selected = set_picker.current()
             shapes = (
@@ -424,36 +497,60 @@ def build(
                 if manual and latest.stage is None and selected >= 0
                 else latest.remaining
             )
-            if shapes is None:
+            if latest.yellow:
+                if latest.shadows:
+                    calculation.queued = monotonic()
+                    job = executor.submit(
+                        calculation.run, partial(assistant.predict, latest, cancel)
+                    )
+                    status.configure(text="Đang ước tính theo bóng và mẫu đã học…")
+                else:
+                    calculation.emit("skipped", reason="no_shadows")
+                    status.configure(text="Không còn bóng · Chờ bàn tiếp theo…")
+            elif shapes is None:
+                calculation.emit("skipped", reason="missing_shapes")
                 status.configure(text="Đang xác nhận bộ vật phẩm còn lại từ game…")
             elif not shapes:
+                calculation.emit("skipped", reason="complete")
                 status.configure(text="Đã tìm hết vật phẩm · Đang chờ màn tiếp theo…")
             else:
-                job = executor.submit(
-                    solve,
-                    stage.size,
-                    shapes,
-                    cells,
-                    cancel=cancel,
-                    joined=latest.joined,
+                legacy = partial(
+                    solve, stage.size, shapes, cells, cancel=cancel, joined=latest.joined
                 )
+
+                def solve_legacy(
+                    stats: dict[str, object], compute: Callable[[], Result] = legacy
+                ) -> Result:
+                    result = compute()
+                    stats.update(method="legacy", layouts=result.total)
+                    return result
+
+                calculation.emit("legacy_input", size=stage.size, shapes=shapes)
+                calculation.queued = monotonic()
+                job = executor.submit(calculation.run, solve_legacy)
                 status.configure(text="Đang tính tỷ lệ mới…")
         if job is not None and job.done():
             try:
                 result = job.result()
             except Exception as error:  # noqa: BLE001 - report background solver failures in the tab
-                finish(f"Lỗi tính tỷ lệ: {error}")
+                finish(f"Lỗi tính tỷ lệ: {error}", "solver_error")
                 return
             job = None
             displayed = result
-            draw(result)
-            status.configure(
-                text=(
-                    f"Đang theo dõi · {cells.count('empty') + cells.count('hit')} ô đã mở"
-                    if result.total and cells is not None
-                    else "Bảng chưa khớp bộ vật phẩm đã chọn."
+            drawing = monotonic()
+            hints = draw(result)
+            calculation.drawn(drawing, pending=False, recommended=hints)
+            if observation is not None and observation.yellow:
+                message = "Ước tính" if result.total else "Chưa đủ dữ liệu · Chỉ hiện radar"
+                status.configure(text=f"{message} · {assistant.status()}")
+            else:
+                status.configure(
+                    text=(
+                        f"Đang theo dõi · {cells.count('empty') + cells.count('hit')} ô đã mở"
+                        if result.total and cells is not None
+                        else "Bảng chưa khớp bộ vật phẩm đã chọn."
+                    )
                 )
-            )
         poll_id = tab.after(40, poll)
 
     def stop_tracking() -> None:
@@ -475,7 +572,7 @@ def build(
         return (capture is None or not capture.is_alive()) and (drained is None or drained.done())
 
     def toggle_tracking() -> None:
-        nonlocal capture, stop, events, active, poll_id
+        nonlocal capture, stop, events, active, poll_id, assistant, calculation, revision
         if active:
             stop_tracking()
             return
@@ -497,12 +594,27 @@ def build(
         on_tracking_changed()
         status.configure(text="Đang tìm bảng đào trên LDPlayer…")
         selected = get_target()
+        trace = Trace(
+            data_root() / "treasure_hunt" / "output",
+            backend="wgc",
+            stage=stage_picker.get(),
+            pid=selected.pid if selected else None,
+            hwnd=selected.hwnd if selected else None,
+        )
+        assistant = Assistant(data_root(), trace)
+        calculation = Calculation(trace, 0, None, 0.0, False)
+        revision = ""
+
+        def publish(value: BoardObservation | None) -> None:
+            assistant.observe(value)
+            events.put(value)
 
         def capture_board() -> None:
             try:
                 with pin_ldplayer(selected):
-                    track(open_source(), stage.size, stop, events.put, reopen=open_source)
+                    track(open_source(), stage.size, stop, publish, reopen=open_source, trace=trace)
             except Exception as error:  # noqa: BLE001 - report capture failures in the tab
+                trace.error("capture", error)
                 events.put(f"Lỗi theo dõi: {error}")
 
         capture = Thread(target=capture_board, name="treasure-capture", daemon=True)
@@ -512,7 +624,11 @@ def build(
     def destroy(event: tk.Event[ttk.Frame]) -> None:
         if event.widget is tab:
             stop.set()
+            assistant.close()
             cancel.set()
+            assistant.trace.close("destroyed")
+            if assistant.trace.worker.is_alive():
+                assistant.trace.worker.join(timeout=0.4)
             if poll_id is not None:
                 tab.after_cancel(poll_id)
             executor.shutdown(wait=False, cancel_futures=True)

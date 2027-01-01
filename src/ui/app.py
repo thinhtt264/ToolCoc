@@ -265,6 +265,7 @@ class GameToolWindow:
         self.notebook.add(adventure_tab, text="Phiêu Lưu Cổ Vật")
         self.notebook.add(fishing_tab, text="Câu Cá")
         self.notebook.add(campaign_tab, text="Chiến dịch")
+        self.notebook.add(rally_tab, text="Săn vàng")
         self._new_module_badge_font = Font(
             root=self.notebook, family="Segoe UI", size=9, weight="bold"
         )
@@ -276,9 +277,10 @@ class GameToolWindow:
         self._new_module_badge_image = rounded_photo(
             self.notebook, badge_width, badge_height, badge_height // 2, "#cf2033"
         )
-        for tab, title in ((rally_tab, "Săn vàng"), (treasure_tab, "Treasure Hunt")):
-            self.notebook.add(tab, text=title, image=self._new_module_badge_space, compound="right")
-            self._place_new_module_badge(tab)
+        self.notebook.add(
+            treasure_tab, text="Treasure Hunt", image=self._new_module_badge_space, compound="right"
+        )
+        self._place_new_module_badge(treasure_tab)
         (
             self._treasure_tracking, self.treasure_button, self._stop_treasure, self._treasure_idle,
         ) = treasure_hunt.build(

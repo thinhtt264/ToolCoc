@@ -1,0 +1,15 @@
+{
+  "functions": {
+    "source": "treasure",
+    "codebase": "treasure",
+    "runtime": "python312",
+    "ignore": ["venv", "__pycache__", "*.log", ".gitignore", "test*.py"]
+  },
+  "firestore": {"rules": "treasure.rules"},
+  "emulators": {
+    "auth": {"host": "127.0.0.1", "port": 9099},
+    "firestore": {"host": "127.0.0.1", "port": 8088},
+    "functions": {"host": "127.0.0.1", "port": 5001},
+    "ui": {"enabled": false}
+  }
+}

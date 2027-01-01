@@ -1,3 +1,4 @@
+import json
 import tkinter as tk
 from pathlib import Path
 from queue import Empty, Queue
@@ -217,7 +218,10 @@ def test_adjacent_opened_items_with_a_gap_are_not_joined():
 
 
 @pytest.mark.usefixtures("collect_tk_cycles")
-def test_start_tracks_frames_and_refreshes_grid(monkeypatch):
+def test_start_tracks_frames_and_refreshes_grid(monkeypatch, tmp_path):
+    monkeypatch.setattr(treasure_hunt, "data_root", lambda: tmp_path)
+    monkeypatch.delenv("TOOLCOC_TREASURE_SHARE", raising=False)
+    monkeypatch.setenv("TOOLCOC_TREASURE_IMAGES", "1")
     try:
         root = tk.Tk()
     except tk.TclError:
@@ -317,11 +321,49 @@ def test_start_tracks_frames_and_refreshes_grid(monkeypatch):
         frames.put(recorded_frame("stage_4_exposed_tv"))
         wait_until(lambda: texts().count("100%") == 3)
         for index in (14, 15, 21):
+            assert any(board.type(item) == "image" for item in board.find_withtag(f"cell-{index}"))
+        folder = Path(__file__).parent / "fixtures/treasure_hunt"
+        frames.put(cv2.imread(str(folder / "yellow_26.png")))
+        wait_until(lambda: board.find_withtag("cell-48") and texts().count("100%") == 3)
+        for index in (27, 29, 32):
             assert any(
-                board.type(item) == "image" for item in board.find_withtag(f"cell-{index}")
+                board.type(item) == "text" and board.itemcget(item, "text") == "100%"
+                for item in board.find_withtag(f"cell-{index}")
             )
+        frames.put(cv2.imread(str(folder / "yellow_36.png")))
+        wait_until(lambda: "100%" not in texts() and "%" in "".join(texts()))
+        assert not any(board.type(item) == "text" for item in board.find_withtag("cell-0"))
+        frames.put(recorded_frame(2))
+        wait_until(lambda: stage_picker.get() == "2" and not board.find_withtag("cell-48"))
         toggle.invoke()
         wait_until(lambda: source.stopped)
         assert "%" not in "".join(texts())
+        (run,) = (tmp_path / "treasure_hunt/output").iterdir()
+        summary = run / "summary.json"
+        wait_until(
+            lambda: summary.exists() and json.loads(summary.read_text())["counts"].get("stop")
+        )
+        rows = [
+            json.loads(line)
+            for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert {r["run"] for r in rows} == {run.name}
+        assert rows[0]["event"] == "start" and rows[-1]["outcome"] == "stopped"
+        assert any(r["event"] == "reopened" for r in rows)
+        radar = next(r for r in rows if r.get("raw_aims") == [27, 29, 32] and r["event"] == "board")
+        assert radar["aims"] == radar["raw_aims"]
+        assert len(radar["cells"]) == 49
+        assert all((run / file).exists() for file in radar["images"].values())
+        preview = next(r for r in rows if r["event"] == "preview" and r["frame"] == radar["frame"])
+        assert preview["recommended"] == radar["aims"]
+        assert preview["radar_ms"] >= radar["stable_ms"]
+        opened = next(r for r in rows if r["event"] == "board" and r.get("patches") == [27, 29, 32])
+        logged = {r["event"]: r for r in rows if r.get("frame") == opened["frame"]}
+        assert logged["solve"]["job"] == logged["render"]["job"]
+        assert logged["solve"]["method"] == "sample"
+        assert logged["solve"]["valid"] > 0
+        assert logged["render"]["end_to_end_ms"] >= logged["solve"]["solve_ms"]
+        assert len(logged["solve"]["probabilities"]) == 49
+        assert json.loads(summary.read_text())["metrics_ms"]["render.end_to_end"]["p95"] > 0
     finally:
         root.destroy()

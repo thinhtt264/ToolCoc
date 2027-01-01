@@ -6,6 +6,8 @@ from typing import Generic, TypeVar
 import cv2
 import numpy as np
 from gametool.features.treasure_hunt.stages import STAGES, Shape
+from gametool.features.treasure_hunt.trace import Stamp
+from gametool.features.treasure_hunt.yellow import Slot, inventory, read_tiles, similarity
 from gametool.vision.glyph import GlyphNumberReader, UnknownGlyph
 
 T = TypeVar("T")
@@ -42,6 +44,41 @@ class BoardObservation:
     patches: tuple[tuple[int, bytes], ...] = field(default=(), compare=False, repr=False)
     icons: tuple[bytes, ...] = field(default=(), compare=False, repr=False)
     joined: tuple[tuple[int, int], ...] = ()
+    slots: tuple[Slot, ...] = ()
+    aims: tuple[int, ...] = ()
+    bounds: tuple[int, int, int, int] | None = field(default=None, compare=False, repr=False)
+    stamp: Stamp | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def yellow(self) -> bool:
+        return bool(self.slots)
+
+    @property
+    def shadows(self) -> tuple[Slot, ...]:
+        return tuple(s for s in self.slots if s.shadow)
+
+
+def same_round(old: BoardObservation, new: BoardObservation) -> bool:
+    return (
+        old.yellow
+        and new.yellow
+        and old.stage == new.stage
+        and len(old.slots) == len(new.slots)
+        and len(old.shadows) >= len(new.shadows)
+        and all(
+            (a == "blocked") == (b == "blocked") and not (a in {"empty", "hit"} and b == "unknown")
+            for a, b in zip(old.cells, new.cells)
+        )
+        and all(
+            any(
+                abs(a.x - b.x) <= 6
+                and abs(a.y - b.y) <= 6
+                and (not b.shadow or (a.shadow and similarity(a.mask, b.mask.hex()) >= 0.7))
+                for b in new.slots
+            )
+            for a in old.slots
+        )
+    )
 
 
 def stage_reader(assets: Path) -> GlyphNumberReader | None:
@@ -256,7 +293,11 @@ def read_board(
     image: np.ndarray,
     fallback_size: int,
     digits: GlyphNumberReader | None = None,
+    *,
+    diagnostics: dict[str, object] | None = None,
 ) -> BoardObservation | None:
+    if diagnostics is not None:
+        diagnostics["reason"] = "no_tray"
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     soil = cv2.inRange(hsv, (150, 35, 55), (179, 145, 150))
     cover = cv2.inRange(hsv, (80, 45, 110), (135, 255, 255))
@@ -265,8 +306,11 @@ def read_board(
     for left, top, width, height, area in sorted(components[1:], key=lambda row: -row[4]):
         if width < image.shape[1] * 0.35 or not 0.92 <= width / height <= 1.08:
             continue
-        if area < 0.13 * width * height:
+        if area < 0.075 * width * height:
             continue
+        bounds = (int(left), int(top), int(width), int(height))
+        if diagnostics is not None:
+            diagnostics.update(reason="legacy_grid", bounds=bounds)
         header_top = round(top - height * 0.881)
         header_end = round(top - height * 0.831)
         stage = (
@@ -279,6 +323,63 @@ def read_board(
             if digits is not None and header_top >= 0
             else None
         )
+        board = hsv[top : top + height, left : left + width]
+        yellow = cv2.countNonZero(cv2.inRange(board, (14, 65, 175), (32, 206, 255)))
+        outside = cv2.countNonZero(cv2.inRange(board, (69, 21, 64), (100, 110, 134)))
+        if (
+            yellow > 0.006 * width * height or outside > 0.10 * width * height
+        ) and top >= height * 0.64:
+            panel = image[
+                round(top - 0.64 * height) : round(top - 0.28 * height),
+                round(left + 0.267 * width) : round(left + 0.733 * width),
+            ]
+            slots = inventory(panel)
+            if diagnostics is not None:
+                diagnostics.update(reason="inventory", slot_count=len(slots), yellow_pixels=yellow)
+            if 1 <= len(slots) <= 8:
+                cx, cy = left + width / 2, top + height / 2
+                dx, dy = width * 0.133, height * 0.132
+                if diagnostics is not None:
+                    diagnostics["reason"] = "tiles"
+                tiles = read_tiles(hsv, soil, cx, cy, dx, dy)
+                if tiles is not None:
+                    states, aims = tiles
+                    if "unknown" not in states and any(s.shadow for s in slots):
+                        if diagnostics is not None:
+                            diagnostics["reason"] = "no_yellow_cells"
+                        continue
+                    if digits is not None and top >= 0.92 * height:
+                        stage = _stage_number(
+                            image[
+                                round(top - 0.92 * height) : round(top - 0.85 * height),
+                                round(left + 0.16 * width) : round(left + 0.47 * width),
+                            ],
+                            digits,
+                        )
+                    fragments = []
+                    for index, state in enumerate(states):
+                        if state != "hit":
+                            continue
+                        row, col = divmod(index, 7)
+                        x, y = cx + (col - 3) * dx, cy + (row - 3) * dy
+                        tile = image[
+                            round(y - 0.43 * dy) : round(y + 0.43 * dy),
+                            round(x - 0.43 * dx) : round(x + 0.43 * dx),
+                        ]
+                        patch = cv2.resize(tile, (28, 28), interpolation=cv2.INTER_AREA)
+                        fragments.append((index, _ppm(cv2.cvtColor(patch, cv2.COLOR_BGR2RGB))))
+                    return BoardObservation(
+                        states,
+                        stage,
+                        None,
+                        patches=tuple(fragments),
+                        icons=tuple(s.icon for s in slots),
+                        slots=slots,
+                        aims=aims,
+                        bounds=bounds,
+                    )
+        if area < 0.13 * width * height:
+            continue
         size = STAGES[stage - 1].size if stage is not None else fallback_size
         # The game centers all three grid sizes in the same square tray.
         step_x, step_y = width * 0.129, height * 0.127
@@ -356,5 +457,6 @@ def read_board(
                 tuple(patches),
                 icons,
                 joined,
+                bounds=bounds,
             )
     return None

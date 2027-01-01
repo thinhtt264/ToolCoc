@@ -12,10 +12,12 @@ from gametool.desktop.session import (
 )
 from gametool.desktop.window_binding import PinnedViewport
 from gametool.desktop.windows import WgcSource, WindowGeometryError, locate_viewport
+from gametool.features.treasure_hunt.trace import CaptureLog, Trace, elapsed
 from gametool.features.treasure_hunt.vision import (
     BoardObservation,
     StableBoard,
     read_board,
+    same_round,
     stage_reader,
 )
 
@@ -24,8 +26,14 @@ def merge_reveals(
     previous: BoardObservation | None,
     current: BoardObservation,
 ) -> BoardObservation:
+    if current.yellow:
+        if previous is None or not same_round(previous, current):
+            return current
+        aims = set(current.aims) | {i for i in previous.aims if current.cells[i] == "unknown"}
+        return replace(current, aims=tuple(sorted(aims)))
     if (
         previous is None
+        or previous.yellow
         or current.stage is None
         or previous.stage != current.stage
         or len(current.cells) != len(previous.cells)
@@ -75,8 +83,10 @@ def track(
     publish: Callable[[BoardObservation | None], None],
     *,
     reopen: Callable[[], FrameSource] | None = None,
+    trace: Trace | None = None,
 ) -> None:
     tracker = StableBoard[BoardObservation]()
+    log = CaptureLog(trace) if trace else None
     digits = stage_reader(resource_root() / "assets")
     seen: BoardObservation | None = None
     recovery_deadline: float | None = None
@@ -84,8 +94,12 @@ def track(
         source.start()
         while not stop.is_set():
             try:
+                waiting = monotonic()
                 frame = source.latest()
-            except WindowGeometryError:
+            except WindowGeometryError as exc:
+                if log:
+                    log.trace.error("geometry", exc, frame=log.index)
+                    log.publish(None, seen)
                 if reopen is None:
                     raise
                 now = monotonic()
@@ -95,20 +109,32 @@ def track(
                     raise
                 source.stop()
                 tracker = StableBoard[BoardObservation]()
+                seen = None
                 publish(None)
                 while not stop.wait(0.25):
                     try:
                         source = reopen()
                         source.start()
-                    except (ValueError, WindowGeometryError, OSError):
+                    except (ValueError, WindowGeometryError, OSError) as exc:
+                        if log:
+                            log.trace.error("reopen", exc, frame=log.index)
                         source.stop()
                         if monotonic() >= recovery_deadline:
                             raise
                     else:
+                        if log:
+                            log.trace.emit("reopened", frame=log.index)
                         break
                 continue
             now = monotonic()
             if frame is None:
+                if log:
+                    log.trace.emit(
+                        "no_frame",
+                        frame=log.index,
+                        wait_ms=elapsed(waiting),
+                        reason=getattr(source, "last_capture_reason", None),
+                    )
                 changed = tracker.tick(now)
             else:
                 recovery_deadline = None
@@ -119,17 +145,49 @@ def track(
                         (540, round(image.shape[0] * 540 / image.shape[1])),
                         interpolation=cv2.INTER_AREA,
                     )
-                observation = read_board(image, size, digits)
+                started = monotonic()
+                detection: dict[str, object] = {}
+                observation = read_board(
+                    image, size, digits, diagnostics=detection if log else None
+                )
+                raw = observation.aims if observation else ()
                 if observation is not None:
-                    if observation.stage is None and seen is not None and seen.stage is not None:
+                    if (
+                        not observation.yellow
+                        and observation.stage is None
+                        and seen is not None
+                        and seen.stage is not None
+                    ):
+                        detection["reason"] = "missing_stage"
                         observation = None
                     else:
                         observation = merge_reveals(seen, observation)
+                if log:
+                    log.frame(
+                        image,
+                        observation,
+                        candidate=observation != tracker.pending,
+                        captured=frame.timestamp,
+                        source_index=frame.index,
+                        raw=raw,
+                        rejection=detection if observation is None else None,
+                        input_shape=frame.image.shape,
+                        wait_ms=round((now - waiting) * 1000, 3),
+                        age_ms=round((now - frame.timestamp) * 1000, 3),
+                        resize_ms=round((started - now) * 1000, 3),
+                        vision_ms=elapsed(started),
+                    )
                 changed = tracker.observe(observation, now)
             if changed:
+                if log:
+                    stamp = log.publish(tracker.published, seen)
+                    if tracker.published:
+                        tracker.published = replace(tracker.published, stamp=stamp)
                 if tracker.published is not None:
                     seen = tracker.published
                     size = int(len(seen.cells) ** 0.5)
+                else:
+                    seen = None
                 publish(tracker.published)
     finally:
         source.stop()
