@@ -7,25 +7,45 @@ Mở bàn trong LDPlayer, chọn đúng cửa sổ rồi bấm **Bắt đầu** 
 - Ô xanh xám nằm ngoài vùng đào. Ô đã mở có ảnh mảnh hoặc dấu ×.
 - Dấu ngắm radar đã ổn định được ưu tiên và ghi 100% kể cả khi chưa có mô hình phù hợp. Vòng sáng đang quét không phải dấu ngắm.
 - Các số còn lại là ước lượng theo mô hình. Chữ **Cao** dành cho các ô mô hình dự đoán sát 100%. Không dùng chúng làm nhãn để học.
-- Thư viện mặc định nằm ở `%APPDATA%\GameTool\treasure-local.sqlite3`. Khi chưa cấu hình đồng bộ, tính năng học mẫu chỉ chạy trên máy. Quy tắc kiểm tra phiên bản khi mở ứng dụng vẫn giữ nguyên.
+- Thư viện mặc định nằm ở `%APPDATA%\GameTool\treasure-toolcoc.sqlite3`. Client tự đồng bộ khi bắt đầu theo dõi bàn vàng. Quy tắc kiểm tra phiên bản khi mở ứng dụng vẫn giữ nguyên.
 
 ## Dữ liệu và giới hạn
 
-Bóng được chuẩn hóa thành mask 32×32. Các vị trí thử bao gồm cả hướng ngang và dọc. Các mảnh đã thấy được so với ảnh mẫu xoay 0°, 90°, 180° và 270°. Nếu chưa có mẫu, tỉ lệ hai cạnh của bóng cho một vài giả thuyết hình chữ nhật. Các trọng số ban đầu là giả định thử nghiệm, chưa được hiệu chỉnh bằng lịch sử chơi.
+Bóng được chuẩn hóa thành mask 32×32. Các vị trí thử bao gồm cả hướng ngang và dọc. Các mảnh đã thấy được so với ảnh mẫu xoay 0°, 90°, 180° và 270°. Nếu chưa có mẫu, tỉ lệ hai cạnh của bóng cho một vài giả thuyết hình chữ nhật. Các trọng số ban đầu là giả định thử nghiệm. Client điều chỉnh độ tin cậy theo kết quả đào đã quan sát.
 
 Bộ tính loại vị trí chồng lấn, nằm ngoài vùng đào hoặc bỏ sót ô đã trúng và dấu radar. Với tối đa 131.072 tổ hợp, tính trực tiếp trên các giả thuyết đã chọn. Vượt ngưỡng đó, bộ tính lấy mẫu có trọng số. Nếu không tìm được tổ hợp hợp lệ, chỉ hiển thị thông tin quan sát được. Kết quả lấy mẫu có thể kém chính xác khi ít tổ hợp thỏa mãn.
 
-Tool chỉ lưu mẫu khi đúng một bóng chuyển sang biểu tượng màu cùng vị trí, các ô biến mất thành đất tạo thành một hình chữ nhật 2–16 ô, có ảnh của tất cả trừ tối đa một ô và các ô còn lại giữ nguyên. Ảnh thu nhỏ gồm icon 24×24 và từng mảnh RGB 12×12. Ô cuối chưa nhìn thấy sẽ để thiếu. Mẫu lưu từ màn hình có thể chứa nền, không phải sprite Unity gốc. Trường hợp thay đổi màn, mất dấu bàn, đào liên tục quá nhanh hoặc bỏ qua hoạt ảnh có thể không tạo mẫu. Mẫu học trên máy được dùng làm gợi ý cho lần sau.
+Client lưu ảnh RGB 28×28 của từng mảnh vừa lộ vào SQLite ngay trong màn. Khi đúng một bóng chuyển thành biểu tượng màu và các ô tương ứng biến thành đất, client học danh sách ô tương đối của vật phẩm. Các ô phải liền nhau theo cạnh, có từ 2 đến 49 ô và thiếu ảnh tối đa một ô. Hình chữ nhật cũ được đọc như danh sách ô đầy đủ. Ảnh mảnh 12×12 dùng để so khớp, icon 24×24 dùng để nhận diện. Ảnh thu từ màn hình có thể chứa nền.
+
+Khi chỉ một ô chưa mở chuyển sang trúng hoặc hụt, client so sánh sai số bình phương của dự đoán trước khi đào với dự đoán có điều kiện theo từng mẫu. Bỏ qua ô đã có radar, lần chuyển màn và lượt thay đổi nhiều ô. Điểm được lưu theo mẫu và build. Mẫu cộng đồng mới bắt đầu với độ tin cậy thấp hơn mẫu tự học. Các bóng tương tự và hình trùng nhau sau khi xoay được nhóm khi tính trọng số.
+
+Các phần có thể dùng độc lập trong `src/features/treasure_hunt`.
+
+- `model.py` định nghĩa `Sample`, `Round`, `Evidence` và giao diện `Board`. `Round.sprite(index)` ghép các ảnh 28×28 thành RGBA, để trong suốt ô thiếu và khoảng trống.
+- `library.py` quản lý SQLite, nhận diện thay đổi qua `Journal.observe` và lưu trạng thái để tiếp tục sau khi mở lại. `sync.py` trao đổi dữ liệu với Firebase.
+- `inference.estimate` nhận bàn, danh sách mẫu và điểm tin cậy. Có thể truyền từ điển `forecasts` để nhận dự đoán theo mẫu. `assistant.py` nối các phần này vào giao diện.
 
 Ảnh kiểm chứng trong tests/fixtures/treasure_hunt gồm hai ảnh bàn nhỏ và khung 022, 026, 036 của lượt 4437. Đã che hai bên vùng người chơi. Kiểm tra xoay, học khi thu hồi và đồng bộ sử dụng thêm tình huống mô phỏng. Cần đo lại trên Windows với các lượt chơi thật để hiệu chỉnh.
 
-## Đồng bộ tự nguyện
+## Đồng bộ mặc định
 
-Bản thử dùng một HTTP Cloud Function, Firebase Authentication ẩn danh và Cloud Firestore. Mỗi phiên theo dõi bàn vàng có một luồng đồng bộ nền. Luồng thử kết nối lúc bắt đầu, khi học mẫu và sau mỗi 5 phút. Thao tác đào không chờ mạng. Mẫu đã nhận được lưu cục bộ. Lỗi kết nối giữ lại mẫu chưa gửi, mỗi lần thử tối đa 10 mẫu. Khi ngừng theo dõi luồng ngừng nhận việc mới.
+Mỗi phiên bàn vàng dùng Firebase Auth ẩn danh và một luồng nền gọi HTTP Cloud Function. Khi hết bóng hoặc nhận diện được bàn mới, tool đưa một gói của màn vừa chơi vào hàng đợi SQLite. Mất dấu bàn tạm thời giữ lại trạng thái. Khi kết nối lại, client gửi lại cùng mã màn để backend loại bản trùng. Gói gồm ảnh mảnh, các mẫu đã xác nhận, vị trí gốc của từng mẫu và kết quả đào rõ ràng. Các mảnh chưa xác định vật phẩm cũng được gửi. Không gửi toàn màn hình, tên người chơi hoặc tài khoản game.
 
-Chỉ bật khi muốn chia sẻ các mask, kích thước và ảnh thu nhỏ nói trên. Không gửi ảnh toàn màn hình, tên người chơi hay tài khoản game. Firebase cấp một danh tính ẩn danh riêng, lưu refresh token ở thư mục dữ liệu người dùng trong tệp `treasure-<project>.refresh`. Giữ tệp này riêng tư. Không đóng gói token hoặc khóa quản trị trong bản phát hành.
+Client chờ thông báo Firestore qua Cloud Function, mỗi yêu cầu chờ tối đa 6 giây rồi nối lại. Chỉ tải phần mẫu mới theo số phiên bản. Gợi ý dùng bản sao SQLite và được tính lại khi dữ liệu đổi. Các mẫu verified cũ và danh sách thu hồi được kiểm tra định kỳ 5 phút. Lỗi mạng giữ hàng đợi và thử lại sau 30 giây.
 
-Mỗi project có tệp `treasure-<project>.sqlite3` riêng và mẫu phân tách theo build cấu hình. Bật chia sẻ sẽ không tự gửi dữ liệu từ thư viện local cũ. Nếu không chỉ định build, chế độ local dùng tên chung `yellow-v1`. Đặt build theo phiên bản thực tế để tách các đợt cập nhật.
+Firebase lưu refresh token ở thư mục dữ liệu người dùng trong tệp `treasure-<project>.refresh`. Giữ tệp này riêng tư. Không đóng gói token hoặc khóa quản trị trong bản phát hành.
+
+Mỗi project có tệp `treasure-<project>.sqlite3` riêng và mẫu phân tách theo build cấu hình. Dữ liệu từ thư viện local cũ không tự gửi. Nếu không chỉ định build, client dùng tên chung `yellow-v1`. Đặt build theo phiên bản thực tế để tách các đợt cập nhật.
+
+### Khôi phục trên máy mới
+
+Máy cũ cần đồng bộ thành công trước khi chuyển. Client ghi số lần đánh giá và tổng mức cải thiện theo mẫu vào từng màn. Khi nâng cấp SQLite cũ, client chụp lại điểm tích lũy một lần và gửi riêng vào `treasure_v1/{build}/profiles/{uid_hash}/baselines`. Màn cũ vẫn đọc được nếu thiếu trường `scores`. Điểm cũ chỉ khôi phục được khi máy còn giữ SQLite gốc đã đồng bộ bản chụp.
+
+1. Đóng ứng dụng trên hai máy. Dùng phương thức chuyển tệp riêng tư để đưa `treasure-<project>.refresh` từ máy cũ vào thư mục GameTool trên máy mới. Giữ nguyên tệp của tài khoản khác nếu máy mới đang có sẵn một danh tính. Tệp này cấp quyền truy cập danh tính Firebase ẩn danh, cần bảo mật như mật khẩu.
+2. Dùng cùng project và build. Đặt thêm `TOOLCOC_TREASURE_RESTORE=1` cho phiên cần khôi phục, mở Treasure Hunt và bắt đầu theo dõi bàn vàng. Sau khi đồng bộ thành công có thể bỏ biến này.
+3. Client tải lịch sử của UID đã xác thực theo từng trang 10 màn, nhập vào SQLite và cộng điểm một lần theo mã màn. Các bản ghi khôi phục được đánh dấu đã gửi. Màn đang chơi và hàng đợi cục bộ được giữ lại. Chạy lại sau khi gián đoạn sẽ bỏ qua các trang đã nhập.
+
+Có thể gọi `Exchange.restore(library, stop)` trực tiếp từ Python để khôi phục theo yêu cầu. Giá trị trả về là số màn mới được nhập. Nếu mất cả danh tính Firebase lẫn bản sao token thì máy mới sẽ không truy cập được lịch sử riêng của UID cũ.
 
 ### Thử bằng Emulator Suite
 
@@ -49,7 +69,6 @@ rtk proxy env TEST_TREASURE_EMULATOR=1 uv run --extra dev pytest -q tests/test_t
 $env:TOOLCOC_TREASURE_PROJECT = "demo-treasure"
 $env:TOOLCOC_TREASURE_API_KEY = "fake"
 $env:TOOLCOC_TREASURE_BUILD = "4437"
-$env:TOOLCOC_TREASURE_SHARE = "1"
 rtk bun run gui:windows
 ```
 
@@ -58,15 +77,13 @@ rtk bun run gui:windows
 1. Xác minh project đích và chi phí. [Cloud Functions yêu cầu gói Blaze khi triển khai](https://firebase.google.com/docs/functions/get-started). Bật [Anonymous Auth](https://firebase.google.com/docs/auth/web/anonymous-auth) và tạo Firestore mặc định. Giới hạn quyền của tài khoản chạy Function.
 2. Dùng chính sách chặn client ghi hoặc đọc trực tiếp `treasure_v1`. Đối chiếu `firebase/treasure.rules` với security rules hiện có, đặc biệt các quyền cấp rộng. Không ghi đè rules toàn dự án bằng tệp thử. Giữ cấu hình Hosting cập nhật ứng dụng độc lập.
 3. Rà soát giới hạn lưu lượng, chi phí đọc và chống lạm dụng trước khi phát hành rộng. Triển khai riêng codebase `treasure` ở `asia-southeast1`. Nếu dùng bản lưu R2 riêng, cấp `TREASURE_R2_BUCKET`, `TREASURE_R2_ENDPOINT`, `TREASURE_R2_ID`, `TREASURE_R2_SECRET` cho backend qua môi trường bảo mật. Bản thử chỉ lưu gói JSON mẫu vào R2 khi có cấu hình. Không dùng bucket public cập nhật ứng dụng cho dữ liệu mẫu.
-4. Trên máy khách thay tên project, Web API key của Firebase và build. Đặt biến chia sẻ bằng 1 để tham gia, tắt bằng cách bỏ biến hoặc đặt bằng 0 rồi khởi động lại tool. Không cấp service account cho máy người chơi.
+4. Client lấy Web API key công khai của project `toolcoc` từ Firebase Hosting trong luồng nền. Có thể đặt project và Web API key riêng bằng biến môi trường. Đặt `TOOLCOC_TREASURE_SHARE=0` trước khi mở tool để chỉ dùng thư viện `treasure-local.sqlite3`. Không cấp service account cho máy người chơi.
 
-### Duyệt và thu hồi
+### Dữ liệu trên Firebase
 
-Firestore lưu mẫu ở `treasure_v1/{build}/models/{sha256}`. Mặc định trạng thái là `pending`. Có thể lọc theo status, width, height và sources. Mỗi UID chỉ được tính một lần cho cùng nội dung. Backend giới hạn 100 mẫu mới mỗi UID mỗi ngày UTC. Một người có thể tạo nhiều tài khoản ẩn danh, nên số nguồn tự nó không đủ để duyệt.
+Mỗi màn nằm tại `treasure_v1/{build}/rounds/{uid_hash}-{round_id}`. Backend kiểm tra kích thước, định dạng, giới hạn 100 lượt gửi mới mỗi UID mỗi ngày UTC và ghi cả màn trong một giao dịch. Các mẫu mới nằm ở `models/{sha256}` với trạng thái `pending`. Client mới tự thử mẫu pending và cập nhật độ tin cậy bằng kết quả trên máy. Mẫu trùng nội dung dùng chung một bản. Thiết lập `blocked` sẽ gỡ mẫu khỏi bản sao cộng đồng trong lần đồng bộ danh sách thu hồi tiếp theo.
 
-Quản trị viên có thể đổi trường status thành `verified` sau khi kiểm chứng hoặc `blocked` để gỡ khỏi thư viện chung. Tự duyệt chỉ khi có ba UID khác nhau đã được quản trị viên cấp custom claim `treasure_reviewer=true` gửi chính xác cùng mẫu. Ảnh lệch pixel tạo mẫu khác, vì vậy giai đoạn thử sẽ cần duyệt thủ công. Máy khách không thể tự đặt quyền này.
-
-Mỗi lần lấy danh sách, Function đọc các mẫu verified để tính phiên bản. Khi phiên bản thay đổi, máy thay thế bản sao chung trong một giao dịch SQLite, giữ nguyên dữ liệu người chơi tự học. Mốc giới hạn hiện tại là 500 mẫu dùng chung mỗi build. Nếu vượt ngưỡng, phiên bản cũ vẫn được giữ. Cần bổ sung phân trang và chỉ mục phiên bản trước khi mở rộng.
+Giao thức cũ vẫn gửi từng mẫu và tải mẫu verified. Giới hạn 500 mẫu áp dụng cho danh sách verified cũ. Luồng mới tải từng trang tối đa 100 mẫu và giữ nguyên nhóm cùng phiên bản. Tính năng lưu R2 chỉ áp dụng cho giao thức cũ.
 
 ## Đọc log Treasure Hunt trên Windows
 

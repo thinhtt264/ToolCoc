@@ -9,7 +9,7 @@ from threading import Event, Thread
 from time import monotonic
 
 from .inference import estimate
-from .library import Library, Sample, assess
+from .library import Journal, Library, Sample
 from .solver import Result
 from .sync import Exchange
 from .trace import Trace, elapsed
@@ -20,7 +20,7 @@ class Assistant:
     def __init__(self, folder: Path, trace: Trace | None = None):
         self.trace = trace or Trace()
         self.folder = folder
-        self.previous: BoardObservation | None = None
+        self.journal: Journal | None = None
         self.library: Library | None = None
         self.exchange = Exchange.configured()
         self.stop = Event()
@@ -31,7 +31,6 @@ class Assistant:
         self.cached: tuple[tuple[int, str], list[Sample]] | None = None
 
     def observe(self, board: BoardObservation | None) -> None:
-        old, self.previous = self.previous, board
         if not board or not board.yellow:
             return
         frame = board.stamp.frame if board.stamp else None
@@ -45,6 +44,7 @@ class Assistant:
                     return
                 project = self.exchange.project if self.exchange else "local"
                 self.library = Library(self.folder / f"treasure-{project}.sqlite3", game)
+                self.journal = Journal(self.library)
                 self.trace.emit("library", frame=frame, game=game, sharing=bool(self.exchange))
                 if self.exchange:
                     self.exchange.trace = self.trace
@@ -54,13 +54,12 @@ class Assistant:
                         name="treasure-sync",
                         daemon=True,
                     ).start()
-            sample, reason = assess(old, board)
+            assert self.journal is not None
+            sample, reason = self.journal.observe(board)
             if sample is not None:
-                if self.library.add(sample):
-                    self.version += 1
-                    self.wake.set()
-                else:
-                    reason = "duplicate"
+                self.version += 1
+            if self.journal.closed or self.library.has_pending():
+                self.wake.set()
             self.trace.emit(
                 "learning",
                 frame=frame,
@@ -106,7 +105,13 @@ class Assistant:
                 revision=self.exchange.revision if self.exchange else None,
             )
         started = monotonic()
-        result = estimate(board, models, cancel, stats=stats)
+        forecasts: dict[str, tuple[float, ...]] = {}
+        evidence = self.library.evidence() if self.library else {}
+        result = estimate(
+            board, models, cancel, stats=stats, evidence=evidence, forecasts=forecasts
+        )
+        if self.journal and self.journal.previous == board and result.total and not cancel.is_set():
+            self.journal.forecast = (board, result.probabilities, forecasts)
         if stats is not None:
             stats["inference_ms"] = elapsed(started)
         return result

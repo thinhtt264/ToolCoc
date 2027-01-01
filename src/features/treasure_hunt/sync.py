@@ -1,4 +1,4 @@
-"""Opt-in, background-only exchange with the Treasure Firebase function."""
+"""Background exchange with the Treasure Firebase function."""
 
 from __future__ import annotations
 
@@ -20,13 +20,33 @@ import certifi
 from pydantic import BaseModel, ConfigDict, Field
 
 from .library import Library, Sample
+from .model import Baseline, Round
 from .trace import Trace, elapsed
+
+
+class History(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rounds: list[Round] = Field(max_length=10)
+    next: str | None = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class Backups(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    baselines: list[Baseline]
+
+
+class Feed(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    cursor: int = Field(ge=0)
+    samples: list[Sample] = Field(max_length=100)
+    removed: list[str] = Field(max_length=100)
 
 
 class Snapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     samples: list[Sample] | None = Field(default=None, max_length=500)
+    blocked: list[str] = Field(default_factory=list)
 
 
 def request(url: str, body: bytes | None = None, token: str = "", *, form: bool = False) -> bytes:
@@ -48,21 +68,39 @@ class Exchange:
     status: str = "Chờ đồng bộ"
     trace: Trace | None = None
     phase: str = "idle"
+    community: bool = False
+    token: str = ""
+    expires: float = 0
+    refresh_at: float = 0
+    verified: str = ""
+    restore_requested: bool = False
 
     @classmethod
     def configured(cls) -> Exchange | None:
-        project = os.getenv("TOOLCOC_TREASURE_PROJECT", "")
-        key = os.getenv("TOOLCOC_TREASURE_API_KEY", "")
-        if not (
-            os.getenv("TOOLCOC_TREASURE_SHARE") == "1"
-            and os.getenv("TOOLCOC_TREASURE_BUILD")
-            and re.fullmatch("[a-z][a-z0-9-]{4,29}", project)
-            and key
+        project = os.getenv("TOOLCOC_TREASURE_PROJECT", "toolcoc")
+        key = os.getenv("TOOLCOC_TREASURE_API_KEY", "").strip()
+        if (
+            os.getenv("TOOLCOC_TREASURE_SHARE") == "0"
+            or not re.fullmatch("[a-z][a-z0-9-]{4,29}", project)
+            or (project != "toolcoc" and not key)
         ):
             return None
-        return cls(project, key)
+        return cls(
+            project,
+            key,
+            community=True,
+            restore_requested=os.getenv("TOOLCOC_TREASURE_RESTORE") == "1",
+        )
 
     def authenticate(self, folder: Path) -> str:
+        if not self.api_key:
+            config = json.loads(request("https://toolcoc.firebaseapp.com/__/firebase/init.json"))
+            if not isinstance(config, dict) or config.get("projectId") != self.project:
+                raise ValueError("Unexpected Firebase project")
+            api_key = config.get("apiKey")
+            if not isinstance(api_key, str) or not api_key.strip():
+                raise ValueError("Missing Firebase API key")
+            self.api_key = api_key
         key = urlencode({"key": self.api_key})
         auth = "http://127.0.0.1:9099/" if self.project == "demo-treasure" else "https://"
         path = folder / f"treasure-{self.project}.refresh"
@@ -90,20 +128,86 @@ class Exchange:
         tmp.replace(path)
         return str(token)
 
-    def sync(self, library: Library, stop: Event) -> None:
+    def endpoint(self, library: Library, *, require_identity: bool = False) -> str:
         self.phase = "auth"
-        token = self.authenticate(library.path.parent)
+        if not self.token or monotonic() >= self.expires:
+            if (
+                require_identity
+                and not (library.path.parent / f"treasure-{self.project}.refresh").exists()
+            ):
+                raise ValueError("Missing Firebase identity")
+            self.token = self.authenticate(library.path.parent)
+            self.expires = monotonic() + 3000
         base = (
             "http://127.0.0.1:5001/demo-treasure/asia-southeast1/treasure"
             if self.project == "demo-treasure"
             else f"https://asia-southeast1-{self.project}.cloudfunctions.net/treasure"
         )
-        url = base + "?" + urlencode({"game": library.namespace})
+        return base + "?" + urlencode({"game": library.namespace})
+
+    def restore(self, library: Library, stop: Event) -> int:
+        """Explicitly pull this identity's history; never enqueue the downloaded batches."""
+        if stop.is_set():
+            return 0
+        url = self.endpoint(library, require_identity=True)
+        self.phase = "restore"
+        backups = Backups.model_validate_json(request(url + "&baselines=1", token=self.token))
+        if stop.is_set():
+            return 0
+        library.restore([], backups.baselines)
+        cursor = ""
+        restored = 0
+        while not stop.is_set():
+            page = History.model_validate_json(
+                request(url + "&history=" + cursor, token=self.token)
+            )
+            if stop.is_set():
+                break
+            ids = [batch.id for batch in page.rounds]
+            if (
+                ids != sorted(set(ids))
+                or (ids and ids[0] <= cursor)
+                or (page.next and (not ids or page.next != ids[-1]))
+            ):
+                raise ValueError("Invalid history page")
+            restored += library.restore(page.rounds, [])
+            if not page.next:
+                break
+            cursor = page.next
+        return restored
+
+    def sync(self, library: Library, stop: Event, *, wait: bool = False) -> None:
+        previous = self.revision
+        url = self.endpoint(library, require_identity=self.restore_requested)
+        token = self.token
         self.phase = "upload"
+        if self.community:
+            for baseline in library.pending_baselines():
+                if stop.is_set():
+                    return
+                result = json.loads(
+                    request(url + "&baselines=1", baseline.model_dump_json().encode(), token)
+                )
+                if result.get("status") not in ("accepted", "duplicate"):
+                    raise ValueError("Unexpected response")
+                library.restore([], [baseline])
+            for batch in library.rounds():
+                if stop.is_set():
+                    return
+                result = json.loads(
+                    request(url, batch.model_dump_json(exclude_none=True).encode(), token)
+                )
+                if result.get("status") not in ("accepted", "duplicate"):
+                    raise ValueError("Unexpected response")
+                library.acknowledge(batch.id)
+                if self.trace:
+                    self.trace.emit("upload", key=batch.id, status=result["status"])
         for sample in library.load(pending=True):
             if stop.is_set():
                 return
-            result = json.loads(request(url, sample.model_dump_json().encode(), token))
+            result = json.loads(
+                request(url, sample.model_dump_json(exclude_none=True).encode(), token)
+            )
             if result.get("status") not in ("pending", "verified", "duplicate", "blocked"):
                 raise ValueError("Unexpected response")
             library.mark_sent(sample.key)
@@ -111,19 +215,50 @@ class Exchange:
                 self.trace.emit("upload", key=sample.key[:16], status=result["status"])
         if stop.is_set():
             return
-        self.phase = "download"
-        snap = Snapshot.model_validate_json(
-            request(url + "&revision=" + self.revision, token=token)
-        )
-        if stop.is_set():
-            return
-        if snap.samples is not None:
-            library.replace_shared(snap.samples)
-            self.revision = snap.revision
+        if self.restore_requested:
+            self.status = "Đang khôi phục lịch sử"
+            restored = self.restore(library, stop)
+            if stop.is_set():
+                return
+            self.restore_requested = False
+            self.refresh_at = 0
             if self.trace:
-                self.trace.emit("dataset", revision=self.revision, models=len(snap.samples))
-        elif snap.revision != self.revision:
-            raise ValueError("Missing samples")
+                self.trace.emit("restore", rounds=restored)
+        self.phase = "download"
+        if not self.community or monotonic() >= self.refresh_at:
+            snap = Snapshot.model_validate_json(
+                request(
+                    url + "&revision=" + self.verified + ("&community=1" if self.community else ""),
+                    token=token,
+                )
+            )
+            if stop.is_set():
+                return
+            if snap.samples is not None:
+                library.replace_shared(snap.samples, snap.blocked)
+                self.verified = snap.revision
+            elif snap.revision != self.verified:
+                raise ValueError("Missing samples")
+            self.refresh_at = monotonic() + 300
+            if not self.community:
+                self.revision = self.verified
+        if self.community:
+            cursor = library.cursor()
+            feed = Feed.model_validate_json(
+                request(
+                    url + f"&cursor={cursor}&wait={int(wait and not library.has_pending())}",
+                    token=token,
+                )
+            )
+            if stop.is_set():
+                return
+            if feed.cursor < cursor or (feed.cursor == cursor and (feed.samples or feed.removed)):
+                raise ValueError("Invalid cursor")
+            if feed.cursor > cursor:
+                library.apply_feed(feed.cursor, feed.samples, feed.removed)
+            self.revision = f"{self.verified}:{feed.cursor}"
+        if self.trace and self.revision != previous:
+            self.trace.emit("dataset", revision=self.revision)
         self.status = "Đã đồng bộ"
 
     def run(self, library: Library, stop: Event, wake: Event) -> None:
@@ -131,12 +266,13 @@ class Exchange:
             wake.clear()
             started = monotonic()
             try:
-                self.sync(library, stop)
+                self.sync(library, stop, wait=bool(self.revision))
             except (OSError, HTTPException, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
                 if self.trace:
                     self.trace.error(
                         "sync_" + self.phase, exc, http_code=getattr(exc, "code", None)
                     )
+                self.token = ""
                 self.status = "Ngoại tuyến · chờ đồng bộ"
                 logging.getLogger(__name__).warning("Treasure sync: %s", type(exc).__name__)
             if self.trace:
@@ -147,4 +283,5 @@ class Exchange:
                     status=self.status,
                     revision=self.revision,
                 )
-            wake.wait(300)
+            if self.status != "Đã đồng bộ" or not self.community:
+                wake.wait(30 if self.community else 300)

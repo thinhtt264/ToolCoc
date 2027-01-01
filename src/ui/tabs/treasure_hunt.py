@@ -76,6 +76,10 @@ def build(
     inventory_images: list[tk.PhotoImage] = []
     poll_id: str | None = None
     assistant = Assistant(data_root())
+    if assistant.exchange:
+        ttk.Label(
+            tab, text="Bàn vàng tự gửi ảnh mảnh vật phẩm và kết quả đào khi kết thúc màn."
+        ).pack(anchor="w")
     calculation = Calculation(assistant.trace, 0, None, 0.0, False)
     active = False
     revision = ""

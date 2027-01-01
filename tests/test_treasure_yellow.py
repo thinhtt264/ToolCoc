@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import CancelledError
 from dataclasses import replace
 from pathlib import Path
@@ -8,7 +9,7 @@ import numpy as np
 import pytest
 from gametool.features.treasure_hunt.assistant import Assistant
 from gametool.features.treasure_hunt.inference import estimate
-from gametool.features.treasure_hunt.library import Library, learn
+from gametool.features.treasure_hunt.library import Journal, Library, learn
 from gametool.features.treasure_hunt.session import merge_reveals
 from gametool.features.treasure_hunt.sync import Exchange
 from gametool.features.treasure_hunt.vision import _ppm, read_board, stage_reader
@@ -98,7 +99,7 @@ def example():
 
 @pytest.mark.parametrize("turn,expected", [(0, 25), (1, 17), (2, 23), (3, 31)])
 def test_learned_partial_piece_rotates_with_image(tmp_path, monkeypatch, turn, expected):
-    monkeypatch.delenv("TOOLCOC_TREASURE_SHARE", raising=False)
+    monkeypatch.setenv("TOOLCOC_TREASURE_SHARE", "0")
     old, new, image = example()
     assistant = Assistant(tmp_path)
     assistant.observe(old)
@@ -167,3 +168,143 @@ def test_pending_sync_dedup_revoke_and_isolation(tmp_path, monkeypatch):
     assert len(lib.load()) == 2
     exchange.sync(lib, Event())
     assert lib.load() == [sample]
+
+
+def test_irregular_shape_and_round_upload(tmp_path, monkeypatch):
+    old, new, img = example()
+    cells = list(old.cells)
+    cells[31] = "hit"
+    cells[26] = "blocked"
+    old = replace(old, cells=tuple(cells), patches=(*old.patches, (31, _ppm(img))))
+    cells[24] = cells[25] = cells[31] = "empty"
+    new = replace(new, cells=tuple(cells))
+    library = Library(tmp_path / "data", "game")
+    journal = Journal(library)
+    journal.observe(old)
+    assert not library.rounds()
+    journal = Journal(Library(library.path, "game"))
+    sample, _ = journal.observe(new)
+    assert sample.footprint == (0, 1, 2)
+    assert set(sample.fragments) == {"0", "2"}
+    journal.observe(new)
+    assert len(library.rounds()) == 1
+    (batch,) = library.rounds()
+    assert batch.origins == [24]
+    assert batch.sprite(0).shape == (56, 56, 4)
+    assert batch.sprite(0)[0, 0, 3] == 255
+    assert batch.sprite(0)[0, 28, 3] == 0
+    assert len(batch.tiles["24"]) == 28 * 28 * 3 * 2
+    assert not library.load(pending=True)
+    exchange = Exchange("demo-treasure", "fake", community=True)
+    monkeypatch.setattr(exchange, "authenticate", lambda path: "token")
+    uploads = []
+
+    def respond(url, body=None, token=""):
+        if body:
+            uploads.append(json.loads(body))
+            if len(uploads) == 1:
+                raise OSError()
+            return b'{"status":"duplicate"}'
+        if "cursor=" in url:
+            return b'{"cursor":0,"samples":[],"removed":[]}'
+        return json.dumps({"revision": "a" * 64, "samples": []}).encode()
+
+    monkeypatch.setattr("gametool.features.treasure_hunt.sync.request", respond)
+    with pytest.raises(OSError):
+        exchange.sync(library, Event())
+    exchange.sync(library, Event())
+    exchange.sync(library, Event())
+    assert uploads == [batch.model_dump(mode="json")] * 2
+    assert not library.rounds()
+
+
+def test_forecast_feedback_is_persistent_and_skips_ambiguous_changes(tmp_path):
+    old, new, _ = example()
+    sample = learn(old, new)
+    library = Library(tmp_path / "data", "game")
+    journal = Journal(library)
+    journal.observe(old)
+    journal.forecast = (old, (0.5,) * 49, {sample.key: (0.9,) * 49})
+    cells = list(old.cells)
+    cells[25] = "empty"
+    current = replace(old, cells=tuple(cells))
+    journal.observe(current)
+    evidence = Library(library.path, "game").evidence()[sample.key]
+    assert evidence.count == 1 and evidence.confidence < 0.5
+    journal.forecast = (current, (0.5,) * 49, {sample.key: (0.9,) * 49})
+    cells[26] = cells[27] = "empty"
+    journal.observe(replace(old, cells=tuple(cells)))
+    assert library.evidence()[sample.key] == evidence
+    assert not library.rounds()
+    journal.observe(replace(old, stage=old.stage + 1))
+    assert len(library.rounds()) == 1
+
+
+def test_irregular_resolver_excludes_hole():
+    from gametool.features.treasure_hunt.inference import placements
+
+    old, new, _ = example()
+    sample = learn(old, new).model_copy(
+        update={"height": 2, "cells": (0, 1, 2), "fragments": {"0": "aa" * 432, "2": "bb" * 432}}
+    )
+    weights = placements(old.shadows[0].mask, [sample], 0, {})
+    assert 1 | 2 | 128 in weights
+    assert 1 | 2 | 256 in weights
+
+
+def test_restore_preserves_offline_journal_and_rejects_conflicting_replay(tmp_path):
+    from gametool.features.treasure_hunt.model import Round
+
+    library = Library(tmp_path / "data", "game")
+    old, new, _ = example()
+    journal = Journal(library)
+    journal.observe(old)
+    key = learn(old, new).key
+    batch = Round(id="a" * 32, samples=[], tiles={}, outcomes={}, scores={key: (2, 0.5)})
+    assert library.restore([batch], []) == 1
+    assert library.restore([batch], []) == 0
+    assert library.evidence()[key].count == 2
+    with pytest.raises(ValueError):
+        library.restore(
+            [batch.model_copy(update={"id": "b" * 32}), batch.model_copy(update={"scores": {}})], []
+        )
+    assert len(library.rounds(1)) == 1
+    assert library.evidence()[key].count == 2
+    assert not library.rounds()
+    restored = Journal(library)
+    assert restored.previous == old
+    restored.observe(new)
+    assert len(library.rounds()) == 1
+
+
+def test_default_sync_discovers_public_config_only_on_background_auth(tmp_path, monkeypatch):
+    for name in ("SHARE", "BUILD", "PROJECT", "API_KEY"):
+        monkeypatch.delenv(f"TOOLCOC_TREASURE_{name}", raising=False)
+    calls = []
+
+    def respond(url, body=None, token="", **kwargs):
+        calls.append(url)
+        if url.endswith("/__/firebase/init.json"):
+            return b'{"projectId":"toolcoc","apiKey":"test-key"}'
+        assert "identitytoolkit.googleapis.com" in url
+        assert "key=test-key" in url
+        return b'{"idToken":"id","refreshToken":"refresh"}'
+
+    monkeypatch.setattr("gametool.features.treasure_hunt.sync.request", respond)
+    exchange = Exchange.configured()
+    assert exchange and exchange.community and exchange.project == "toolcoc"
+    assert not calls
+    assert exchange.authenticate(tmp_path) == "id"
+    assert calls[0] == "https://toolcoc.firebaseapp.com/__/firebase/init.json"
+    monkeypatch.setenv("TOOLCOC_TREASURE_SHARE", "0")
+    assert Exchange.configured() is None
+
+
+def test_custom_project_uses_configured_key_without_opt_in(monkeypatch):
+    monkeypatch.delenv("TOOLCOC_TREASURE_SHARE", raising=False)
+    monkeypatch.setenv("TOOLCOC_TREASURE_PROJECT", "demo-treasure")
+    monkeypatch.delenv("TOOLCOC_TREASURE_API_KEY", raising=False)
+    assert Exchange.configured() is None
+    monkeypatch.setenv("TOOLCOC_TREASURE_API_KEY", "fake")
+    exchange = Exchange.configured()
+    assert exchange and exchange.project == "demo-treasure" and exchange.community

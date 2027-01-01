@@ -220,7 +220,7 @@ def test_adjacent_opened_items_with_a_gap_are_not_joined():
 @pytest.mark.usefixtures("collect_tk_cycles")
 def test_start_tracks_frames_and_refreshes_grid(monkeypatch, tmp_path):
     monkeypatch.setattr(treasure_hunt, "data_root", lambda: tmp_path)
-    monkeypatch.delenv("TOOLCOC_TREASURE_SHARE", raising=False)
+    monkeypatch.setenv("TOOLCOC_TREASURE_SHARE", "0")
     monkeypatch.setenv("TOOLCOC_TREASURE_IMAGES", "1")
     try:
         root = tk.Tk()

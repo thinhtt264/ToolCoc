@@ -7,13 +7,14 @@ from threading import Event
 
 import numpy as np
 
-from .library import Sample, thumbnail
+from .model import Board, Evidence, Sample, thumbnail
 from .solver import Result
-from .vision import BoardObservation
 from .yellow import similarity
 
 
-def hypotheses(mask: bytes, library: list[Sample]) -> list[tuple[int, int, Sample | None, float]]:
+def hypotheses(
+    mask: bytes, library: list[Sample], evidence: dict[str, Evidence] | None = None
+) -> list[tuple[int, int, Sample | None, float]]:
     # Aspect ratio is only a prior. Preserve alternatives even after a visual match.
     y, x = np.nonzero(np.unpackbits(np.frombuffer(mask, np.uint8)).reshape(32, 32))
     a, b = sorted((int(np.ptp(x)) + 1, int(np.ptp(y)) + 1))
@@ -26,22 +27,52 @@ def hypotheses(mask: bytes, library: list[Sample]) -> list[tuple[int, int, Sampl
     else:
         options = [(2, 2, 0.70), (2, 3, 0.20), (3, 3, 0.10)]
     matches = sorted(((similarity(mask, s.mask), s) for s in library), key=lambda pair: -pair[0])
-    close = [s for score, s in matches[:4] if score >= 0.82 and score >= matches[0][0] - 0.04]
-    learned = 0.9 if close else 0.0
+    close = [(score, s) for score, s in matches if score >= 0.75 and score >= matches[0][0] - 0.09]
+    # Nearby observations of the same shape support one another across pixel drift.
+    shapes: dict[tuple[int, ...], list[tuple[float, Sample]]] = {}
+    confirmed = False
+    for score, sample in close:
+        feedback = (evidence or {}).get(sample.key, Evidence())
+        trust = feedback.confidence
+        confirmed |= not feedback.provisional or (feedback.count >= 5 and trust >= 0.45)
+        shape = canonical(sample)
+        shapes.setdefault(shape, []).append((score * trust, sample))
+    candidates = []
+    for group in shapes.values():
+        group.sort(key=lambda item: (-item[0], -len(item[1].fragments)))
+        support = min(2.0, 1 + np.log1p(len(group) - 1) / 3)
+        for score, sample in group[:4]:
+            candidates.append((float(score * support / min(len(group), 4)), sample))
+    candidates.sort(key=lambda item: -item[0])
+    candidates = candidates[:12]
+    total = sum(score for score, _ in candidates)
+    learned = min(0.97 if confirmed else 0.5, total / (total + 0.055))
     result: list[tuple[int, int, Sample | None, float]] = [
         (w, h, None, prior * (1 - learned)) for w, h, prior in options
     ]
-    result.extend((s.width, s.height, s, learned / len(close)) for s in close)
+    result.extend((s.width, s.height, s, learned * score / total) for score, s in candidates)
     return result
 
 
-@lru_cache(maxsize=64)
-def footprints(w: int, h: int) -> list[tuple[int, int, int]]:
-    return [
-        (sum(1 << ((r + i) * 7 + c + j) for i in range(h) for j in range(w)), r, c)
-        for r in range(8 - h)
-        for c in range(8 - w)
-    ]
+def rotate(coords: tuple[tuple[int, int], ...], w: int) -> tuple[tuple[int, int], ...]:
+    return tuple(sorted((w - 1 - x, y) for y, x in coords))
+
+
+def canonical(sample: Sample) -> tuple[int, ...]:
+    w, h = sample.width, sample.height
+    coords = tuple(divmod(i, w) for i in sample.footprint)
+    variants = []
+    for _ in range(4):
+        variants.append(tuple(y * 7 + x for y, x in coords))
+        coords = rotate(coords, w)
+        w, h = h, w
+    return min(variants)
+
+
+@lru_cache(maxsize=512)
+def footprints(w: int, h: int, coords: tuple[tuple[int, int], ...]) -> list[tuple[int, int, int]]:
+    bits = sum(1 << (7 * y + x) for y, x in coords)
+    return [(bits << (7 * r + c), r, c) for r in range(8 - h) for c in range(8 - w)]
 
 
 def placements(
@@ -50,11 +81,14 @@ def placements(
     blocked: int,
     patches: dict[int, np.ndarray],
     *,
+    evidence: dict[str, Evidence] | None = None,
+    contributions: dict[str, dict[int, float]] | None = None,
     detail: list[object] | None = None,
 ) -> dict[int, float]:
     weights: dict[int, float] = {}
-    for w, h, sample, prior in hypotheses(mask, library):
-        variants: list[tuple[int, int, dict[tuple[int, int], np.ndarray]]] = []
+    for w, h, sample, prior in hypotheses(mask, library, evidence):
+        coords = tuple(divmod(i, w) for i in (sample.footprint if sample else range(w * h)))
+        pieces = {}
         if sample and patches:
             pieces = {
                 divmod(int(k), w): np.frombuffer(bytes.fromhex(v), np.uint8)
@@ -62,20 +96,19 @@ def placements(
                 .astype(np.int16)
                 for k, v in sample.fragments.items()
             }
-            for _ in range(4):
-                variants.append((w, h, pieces))
-                pieces = {(w - 1 - x, y): np.rot90(img) for (y, x), img in pieces.items()}
-                w, h = h, w
-        else:
-            variants = [(w, h, {})]
-            if w != h:
-                variants.append((h, w, {}))
-        valid = [
-            (bits, r, c, parts)
-            for width, height, parts in variants
-            for bits, r, c in footprints(width, height)
-            if not bits & blocked
-        ]
+        valid: list[tuple[int, int, int, dict[tuple[int, int], np.ndarray]]] = []
+        seen = set()
+        for _ in range(4):
+            if pieces or coords not in seen:
+                valid.extend(
+                    (bits, r, c, pieces)
+                    for bits, r, c in footprints(w, h, coords)
+                    if not bits & blocked
+                )
+            seen.add(coords)
+            coords = rotate(coords, w)
+            pieces = {(w - 1 - x, y): np.rot90(img) for (y, x), img in pieces.items()}
+            w, h = h, w
         if detail is not None:
             detail.append(
                 {
@@ -85,6 +118,11 @@ def placements(
                     "placements": len(valid),
                 }
             )
+        source = (
+            contributions.setdefault(sample.key, {})
+            if contributions is not None and sample
+            else None
+        )
         for bits, r, c, parts in valid:
             value = prior / len(valid)
             for index, patch in patches.items():
@@ -94,16 +132,20 @@ def placements(
                     error = float(np.mean(np.abs(patch - match)))
                     # A close fragment is evidence, never a hard constraint.
                     value *= 30 if error < 12 else 4 if error < 24 else 0.15
+            if source is not None:
+                source[bits] = source.get(bits, 0.0) + value
             weights[bits] = weights.get(bits, 0.0) + value
     return weights
 
 
 def estimate(
-    board: BoardObservation,
+    board: Board,
     library: list[Sample],
     cancel: Event,
     *,
     stats: dict[str, object] | None = None,
+    evidence: dict[str, Evidence] | None = None,
+    forecasts: dict[str, tuple[float, ...]] | None = None,
 ) -> Result:
     blocked = sum(1 << i for i, c in enumerate(board.cells) if c in ("blocked", "empty"))
     required = sum(1 << i for i, c in enumerate(board.cells) if c == "hit" or i in board.aims)
@@ -112,17 +154,21 @@ def estimate(
         for i, ppm in board.patches
     }
     groups = []
+    sources: list[dict[str, dict[int, float]]] = []
     options: list[list[object]] = []
     for slot in board.shadows:
         if cancel.is_set():
             raise CancelledError
         options.append([])
+        sources.append({})
         groups.append(
             placements(
                 slot.mask,
                 library,
                 blocked,
                 patches,
+                evidence=evidence,
+                contributions=sources[-1] if forecasts is not None else None,
                 detail=options[-1] if stats is not None else None,
             )
         )
@@ -149,6 +195,7 @@ def estimate(
     occupied = np.zeros(size, dtype=np.uint64)
     weights = np.ones(size)
     stride = 1
+    choices: list[np.ndarray] = []
     for group in groups:
         if cancel.is_set():
             raise CancelledError
@@ -167,6 +214,10 @@ def estimate(
         ok = (occupied & chosen) == 0
         if not ok.any():
             return conflict
+        if forecasts is not None:
+            choices.append(indices[ok])
+            for i in range(len(choices) - 1):
+                choices[i] = choices[i][ok]
         active = active[ok]
         weights = weights[ok]
         occupied = (occupied | chosen)[ok]
@@ -177,15 +228,35 @@ def estimate(
         return conflict
     occupied = occupied[valid]
     weights = weights[valid]
-    # Accumulate one byte at a time instead of allocating a samples × 49 matrix.
     if stats is not None:
         stats.update(valid=len(occupied), reason="ok")
     scale = 1_000_000
-    weights *= scale / weights.sum()
+    result = Result(scale, counts_for(occupied, weights, scale))
+    if forecasts is not None:
+        # Condition on each candidate using the same valid joint placements.
+        for group, indices, contributions in zip(groups, choices, sources):
+            if cancel.is_set():
+                raise CancelledError
+            for key, source in contributions.items():
+                if cancel.is_set():
+                    raise CancelledError
+                shares = np.array(
+                    [source.get(bits, 0.0) / weight for bits, weight in group.items()]
+                )
+                conditional = weights * shares[indices[valid]]
+                if conditional.sum() > 0:
+                    forecasts[key] = Result(
+                        scale, counts_for(occupied, conditional, scale)
+                    ).probabilities
+    return result
+
+
+def counts_for(occupied: np.ndarray, weights: np.ndarray, scale: int) -> tuple[int, ...]:
+    weights = weights * (scale / weights.sum())
     counts: list[int] = []
     for shift in range(0, 49, 8):
         bins = np.bincount(((occupied >> shift) & 255).astype(np.intp), weights, minlength=256)
         counts.extend(
             round(float(bins.reshape(-1, 2, 1 << bit)[:, 1, :].sum())) for bit in range(8)
         )
-    return Result(scale, tuple(counts[:49]))
+    return tuple(counts[:49])
