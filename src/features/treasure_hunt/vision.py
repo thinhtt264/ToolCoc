@@ -1,5 +1,5 @@
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Generic, TypeVar
 
@@ -48,6 +48,7 @@ class BoardObservation:
     aims: tuple[int, ...] = ()
     bounds: tuple[int, int, int, int] | None = field(default=None, compare=False, repr=False)
     stamp: Stamp | None = field(default=None, compare=False, repr=False)
+    stage_estimated: bool = False
 
     @property
     def yellow(self) -> bool:
@@ -59,10 +60,13 @@ class BoardObservation:
 
 
 def same_round(old: BoardObservation, new: BoardObservation) -> bool:
+    return old.stage == new.stage and same_layout(old, new)
+
+
+def same_layout(old: BoardObservation, new: BoardObservation) -> bool:
     return (
         old.yellow
         and new.yellow
-        and old.stage == new.stage
         and len(old.slots) == len(new.slots)
         and len(old.shadows) >= len(new.shadows)
         and all(
@@ -79,6 +83,27 @@ def same_round(old: BoardObservation, new: BoardObservation) -> bool:
             for a in old.slots
         )
     )
+
+
+def resolve_yellow_stage(old: BoardObservation, new: BoardObservation) -> BoardObservation:
+    """Keep an uncertain digit from splitting a round or reversing a confirmed transition."""
+    if not old.yellow or not new.yellow or old.stage is None:
+        return new
+    if same_layout(old, new):
+        if new.stage is None or (old.stage_estimated and new.stage < old.stage):
+            return replace(new, stage=old.stage, stage_estimated=old.stage_estimated)
+        return new
+    fresh = len(new.shadows) == len(new.slots) and all(
+        state in ("unknown", "blocked") for state in new.cells
+    )
+    if (
+        not old.shadows
+        and fresh
+        and old.stage < len(STAGES)
+        and (new.stage is None or new.stage == old.stage or new.stage == old.stage - 1)
+    ):
+        return replace(new, stage=old.stage + 1, stage_estimated=True)
+    return new
 
 
 def stage_reader(assets: Path) -> GlyphNumberReader | None:
@@ -289,6 +314,14 @@ class BoardTracker(StableBoard[tuple[str, ...]]):
         return observation.cells if observation else None
 
 
+def yellow_header(bounds: tuple[int, int, int, int]) -> tuple[slice, slice]:
+    left, top, width, height = bounds
+    return (
+        slice(max(0, round(top - 0.92 * height)), max(0, round(top - 0.85 * height))),
+        slice(round(left + 0.16 * width), round(left + 0.47 * width)),
+    )
+
+
 def read_board(
     image: np.ndarray,
     fallback_size: int,
@@ -349,13 +382,7 @@ def read_board(
                             diagnostics["reason"] = "no_yellow_cells"
                         continue
                     if digits is not None and top >= 0.92 * height:
-                        stage = _stage_number(
-                            image[
-                                round(top - 0.92 * height) : round(top - 0.85 * height),
-                                round(left + 0.16 * width) : round(left + 0.47 * width),
-                            ],
-                            digits,
-                        )
+                        stage = _stage_number(image[yellow_header(bounds)], digits)
                     fragments = []
                     for index, state in enumerate(states):
                         if state != "hit":

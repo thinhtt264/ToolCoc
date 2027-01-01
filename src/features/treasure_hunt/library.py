@@ -172,6 +172,7 @@ class Library:
                 state = json.dumps(
                     {
                         "stage": board.stage,
+                        "stage_estimated": board.stage_estimated,
                         "cells": board.cells,
                         "slots": [(s.x, s.y, s.shadow, s.mask.hex()) for s in board.slots],
                     }
@@ -266,6 +267,7 @@ class Library:
             tuple(state["cells"]),
             state["stage"],
             None,
+            stage_estimated=state.get("stage_estimated", False),
             slots=tuple(
                 Slot(x, y, shadow, bytes.fromhex(mask), b"")
                 for x, y, shadow, mask in state["slots"]

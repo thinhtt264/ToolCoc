@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import faulthandler
 import logging
 import queue
 import subprocess
@@ -729,9 +730,19 @@ def main() -> None:
         style.theme_use("vista")
     GameToolWindow(root)
     start_usage_session(data_root(), "gui")
+    crash_log = None
+    if sys.platform == "win32" and not faulthandler.is_enabled():
+        try:
+            crash_log = (data_root() / "logs" / "crash.log").open("wb")
+            faulthandler.enable(file=crash_log, all_threads=True)
+        except (OSError, RuntimeError):
+            logging.getLogger(__name__).exception("Cannot enable native crash diagnostics")
     try:
         root.mainloop()
     finally:
+        if crash_log is not None:
+            faulthandler.disable()
+            crash_log.close()
         finish_usage_session()
 
 

@@ -44,6 +44,7 @@ class Snapshot:
     frame: int
     image: np.ndarray
     bounds: tuple[int, int, int, int]
+    yellow: bool = False
 
     def crop(self) -> np.ndarray:
         x, y, w, h = self.bounds
@@ -55,14 +56,26 @@ class Snapshot:
         if not tray.size:
             return board
         pad = (board.shape[1] - tray.shape[1]) // 2
-        return np.vstack(
-            (
-                cv2.copyMakeBorder(
-                    tray, 0, 0, pad, board.shape[1] - pad - tray.shape[1], cv2.BORDER_CONSTANT
-                ),
-                board,
-            )
-        )
+        parts = [
+            cv2.copyMakeBorder(
+                tray, 0, 0, pad, board.shape[1] - pad - tray.shape[1], cv2.BORDER_CONSTANT
+            ),
+            board,
+        ]
+        if self.yellow:
+            from .vision import yellow_header
+
+            rows, cols = yellow_header(self.bounds)
+            header = self.image[rows, cols]
+            if header.size:
+                left = cols.start - x
+                parts.insert(
+                    0,
+                    cv2.copyMakeBorder(
+                        header, 0, 0, left, w - left - header.shape[1], cv2.BORDER_CONSTANT
+                    ),
+                )
+        return np.vstack(parts)
 
 
 class Trace:
@@ -275,6 +288,8 @@ class CaptureLog:
                 "candidate",
                 frame=self.index,
                 stage=board.stage,
+                stage_estimated=board.stage_estimated,
+                raw_stage=metrics.get("raw_stage", board.stage),
                 raw_aims=raw,
                 aims=board.aims,
                 cells=board.cells,
@@ -286,7 +301,7 @@ class CaptureLog:
             self.captured = captured
             self.raw = raw
         if self.trace.images and board.bounds:
-            self.latest = Snapshot(self.index, image, board.bounds)
+            self.latest = Snapshot(self.index, image, board.bounds, board.yellow)
             if candidate:
                 self.first = self.latest
 
@@ -316,12 +331,14 @@ class CaptureLog:
             stable_ms=elapsed(stamp.captured),
             mode="yellow" if board.yellow else "legacy",
             stage=board.stage,
+            stage_estimated=board.stage_estimated,
             item_set=board.item_set,
             remaining=board.remaining,
             cells=board.cells,
             changed=changed,
             joined=board.joined,
             bounds=board.bounds,
+            raw_stage=self.metrics.get("raw_stage", board.stage),
             raw_aims=self.raw,
             aims=board.aims,
             patches=[i for i, _ in board.patches],

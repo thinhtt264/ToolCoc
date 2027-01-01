@@ -308,3 +308,81 @@ def test_custom_project_uses_configured_key_without_opt_in(monkeypatch):
     monkeypatch.setenv("TOOLCOC_TREASURE_API_KEY", "fake")
     exchange = Exchange.configured()
     assert exchange and exchange.project == "demo-treasure" and exchange.community
+
+
+def test_completed_board_then_new_tray_after_gap(tmp_path, monkeypatch):
+    from gametool.core import Frame
+    from gametool.features.treasure_hunt import session
+
+    def replay(name):
+        # Log exports the board and tray only. Replay the measured header result separately.
+        crop = cv2.imread(str(Path(__file__).parent / "fixtures" / "treasure_hunt" / name))
+        image = np.zeros((960, 540, 3), np.uint8)
+        image[163:309, 73:465] = crop[:146]
+        image[423:829, 73:465] = crop[146:]
+        return image
+
+    completed = replay("yellow_7_complete.png")
+    fresh = replay("yellow_8_new.png")
+    frames = [completed] * 2 + [np.zeros_like(fresh)] * 2 + [fresh] * 2
+    times = iter(np.arange(0, 10, 0.25))
+    monkeypatch.setattr(session, "monotonic", lambda: next(times))
+    monkeypatch.setattr(session, "stage_reader", lambda _: None)
+
+    def read(image, size, digits, **kwargs):
+        board = read_board(image, size)
+        return replace(board, stage=7 if image is completed else 6) if board else None
+
+    monkeypatch.setattr(session, "read_board", read)
+    stop = Event()
+
+    class Source:
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def latest(self):
+            image = frames.pop(0)
+            if not frames:
+                stop.set()
+            return Frame(image, 0.0, 1)
+
+    boards = []
+    session.track(Source(), 5, stop, boards.append)
+    old, gap, new = boards
+    assert gap is None and not old.shadows
+    assert new.stage == 8 and new.stage_estimated and len(new.shadows) == 5
+    assert merge_reveals(new, replace(new, stage=6, stage_estimated=False)) == new
+    corrected = merge_reveals(new, replace(new, stage=8, stage_estimated=False))
+    assert not corrected.stage_estimated
+    assert merge_reveals(old, replace(new, stage=10, stage_estimated=False)).stage == 10
+    assert merge_reveals(old, replace(new, stage=1, stage_estimated=False)).stage == 1
+    assert merge_reveals(replace(old, slots=new.slots), replace(new, stage=6)).stage == 6
+
+
+def test_auth_failure_defers_retry_even_when_round_is_ready(tmp_path, monkeypatch):
+    from urllib.error import HTTPError
+
+    exchange = Exchange("demo-treasure", "fake", community=True)
+    library = Library(tmp_path / "data", "game")
+    wake = Event()
+    stop = Event()
+    delays = []
+
+    def fail(*args, **kwargs):
+        wake.set()
+        raise HTTPError("https://example.org", 400, "Bad request", {}, None)
+
+    def wait(seconds):
+        delays.append(seconds)
+        stop.set()
+        return True
+
+    monkeypatch.setattr(exchange, "authenticate", fail)
+    monkeypatch.setattr(stop, "wait", wait)
+    monkeypatch.setattr(wake, "wait", lambda _: pytest.fail("Retry bypassed"))
+    exchange.run(library, stop, wake)
+    assert delays == [30]
+    assert "Firebase (400)" in exchange.status

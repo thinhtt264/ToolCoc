@@ -36,7 +36,7 @@ class Assistant:
         frame = board.stamp.frame if board.stamp else None
         start = monotonic()
         try:
-            if self.library is None:
+            if self.journal is None:
                 game = os.getenv("TOOLCOC_TREASURE_BUILD", "yellow-v1")
                 if not re.fullmatch("[A-Za-z0-9_-]{1,48}", game):
                     self.error = True
@@ -58,7 +58,7 @@ class Assistant:
             sample, reason = self.journal.observe(board)
             if sample is not None:
                 self.version += 1
-            if self.journal.closed or self.library.has_pending():
+            if self.journal.closed:
                 self.wake.set()
             self.trace.emit(
                 "learning",

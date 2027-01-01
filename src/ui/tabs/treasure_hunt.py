@@ -326,8 +326,9 @@ def build(
             else ()
         )
         if observation is not None and observation.yellow:
+            estimate_note = "Màn ước tính · " if observation.stage_estimated else ""
             summary.configure(
-                text=f"Bàn 7 × 7 · {observation.cells.count('unknown')} ô vàng · {len(observation.aims)} dấu radar · Tự dùng radar trong game"
+                text=f"{estimate_note}Bàn 7 × 7 · {observation.cells.count('unknown')} ô vàng · {len(observation.aims)} dấu radar · Tự dùng radar trong game"
             )
             shapes = ()
         if observation is not None and observation.icons:
@@ -410,6 +411,17 @@ def build(
         status.configure(text=message)
 
     def poll() -> None:
+        try:
+            update_board()
+        except Exception as error:  # noqa: BLE001 - report callback failures before stopping
+            assistant.trace.error(
+                "ui",
+                error,
+                frame=observation.stamp.frame if observation and observation.stamp else None,
+            )
+            finish(f"Lỗi hiển thị Treasure Hunt: {type(error).__name__}", "ui_error")
+
+    def update_board() -> None:
         nonlocal \
             cells, \
             job, \

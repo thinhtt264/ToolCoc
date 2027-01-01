@@ -13,6 +13,7 @@ from http.client import HTTPException
 from pathlib import Path
 from threading import Event
 from time import monotonic
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -261,6 +262,15 @@ class Exchange:
             self.trace.emit("dataset", revision=self.revision)
         self.status = "Đã đồng bộ"
 
+    def failure_status(self, error: Exception) -> str:
+        if not isinstance(error, HTTPError):
+            return "Ngoại tuyến · chờ đồng bộ"
+        if self.phase == "auth":
+            return f"Lỗi đăng nhập Firebase ({error.code}) · Đã lưu trên máy"
+        if error.code == 404:
+            return "Chưa có dịch vụ đồng bộ · Đã lưu trên máy"
+        return f"Lỗi đồng bộ ({error.code}) · Chờ gửi lại"
+
     def run(self, library: Library, stop: Event, wake: Event) -> None:
         while not stop.is_set():
             wake.clear()
@@ -273,7 +283,7 @@ class Exchange:
                         "sync_" + self.phase, exc, http_code=getattr(exc, "code", None)
                     )
                 self.token = ""
-                self.status = "Ngoại tuyến · chờ đồng bộ"
+                self.status = self.failure_status(exc)
                 logging.getLogger(__name__).warning("Treasure sync: %s", type(exc).__name__)
             if self.trace:
                 self.trace.emit(
@@ -283,5 +293,8 @@ class Exchange:
                     status=self.status,
                     revision=self.revision,
                 )
-            if self.status != "Đã đồng bộ" or not self.community:
-                wake.wait(30 if self.community else 300)
+            if self.status != "Đã đồng bộ":
+                # Do not let new observations bypass the retry interval after a failure.
+                stop.wait(30 if self.community else 300)
+            elif not self.community:
+                wake.wait(300)

@@ -17,6 +17,7 @@ from gametool.features.treasure_hunt.vision import (
     BoardObservation,
     StableBoard,
     read_board,
+    resolve_yellow_stage,
     same_round,
     stage_reader,
 )
@@ -27,7 +28,10 @@ def merge_reveals(
     current: BoardObservation,
 ) -> BoardObservation:
     if current.yellow:
-        if previous is None or not same_round(previous, current):
+        if previous is None:
+            return current
+        current = resolve_yellow_stage(previous, current)
+        if not same_round(previous, current):
             return current
         aims = set(current.aims) | {i for i in previous.aims if current.cells[i] == "unknown"}
         return replace(current, aims=tuple(sorted(aims)))
@@ -89,6 +93,7 @@ def track(
     log = CaptureLog(trace) if trace else None
     digits = stage_reader(resource_root() / "assets")
     seen: BoardObservation | None = None
+    last_yellow: BoardObservation | None = None
     recovery_deadline: float | None = None
     try:
         source.start()
@@ -151,6 +156,7 @@ def track(
                     image, size, digits, diagnostics=detection if log else None
                 )
                 raw = observation.aims if observation else ()
+                raw_stage = observation.stage if observation else None
                 if observation is not None:
                     if (
                         not observation.yellow
@@ -161,6 +167,8 @@ def track(
                         detection["reason"] = "missing_stage"
                         observation = None
                     else:
+                        if observation.yellow and seen is None and last_yellow is not None:
+                            observation = resolve_yellow_stage(last_yellow, observation)
                         observation = merge_reveals(seen, observation)
                 if log:
                     log.frame(
@@ -170,6 +178,7 @@ def track(
                         captured=frame.timestamp,
                         source_index=frame.index,
                         raw=raw,
+                        raw_stage=raw_stage,
                         rejection=detection if observation is None else None,
                         input_shape=frame.image.shape,
                         wait_ms=round((now - waiting) * 1000, 3),
@@ -185,6 +194,7 @@ def track(
                         tracker.published = replace(tracker.published, stamp=stamp)
                 if tracker.published is not None:
                     seen = tracker.published
+                    last_yellow = seen if seen.yellow else None
                     size = int(len(seen.cells) ** 0.5)
                 else:
                     seen = None

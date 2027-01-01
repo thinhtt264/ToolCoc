@@ -95,3 +95,14 @@ def test_frame_rejection_is_counted_and_invalid_output_is_nonfatal(tmp_path):
     assert log.failed.is_set()
     log.emit("unavailable")
     log.close("stopped")
+
+
+def test_yellow_diagnostics_include_only_stage_header_tray_and_board():
+    image = np.zeros((960, 540, 3), np.uint8)
+    image[49:78, 136:257] = 250
+    image[49:78, :136] = 120
+    image[49:78, 257:] = 120
+    crop = Snapshot(1, image, (73, 423, 392, 406), yellow=True).crop()
+    assert crop.shape == (581, 392, 3)
+    assert (crop[:29, 63:184] == 250).all()
+    assert not (crop == 120).any()
