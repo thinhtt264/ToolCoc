@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 import pytest
+from gametool.features.treasure_hunt.firestore import FirestoreExchange
 from gametool.features.treasure_hunt.library import Library, Sample
 from gametool.features.treasure_hunt.model import Round
 from gametool.features.treasure_hunt.sync import Exchange, request
@@ -149,3 +150,87 @@ def test_restore_private_history_and_legacy_scores(tmp_path):
     assert not target.resume()
     assert not target.load(pending=True)
     assert second.restore(Library(target.path, uuid4().hex), stop) == 0
+
+
+@pytest.mark.skipif(
+    os.getenv("TEST_TREASURE_EMULATOR") != "1", reason="Start local Firebase emulators"
+)
+def test_direct_firestore_sync_without_auth(tmp_path):
+    game = uuid4().hex
+    a = Library(tmp_path / "a" / "local.db", game)
+    b = Library(tmp_path / "b" / "local.db", game)
+    first = FirestoreExchange("demo-treasure", "", community=True)
+    second = FirestoreExchange("demo-treasure", "", community=True)
+    root = f"/treasure_v1/{game}"
+    url = "http://127.0.0.1:8088/v1/" + first.database + root
+    with urlopen(
+        Request(
+            url,
+            method="PATCH",
+            data=b'{"fields":{"revision":{"integerValue":"1"}}}',
+            headers={"Authorization": "Bearer owner", "Content-Type": "application/json"},
+        ),
+        timeout=5,
+    ) as response:
+        assert response.status == 200
+    sample = Sample(
+        mask="0f" * 128, width=2, height=1, fragments={"0": "af" * 432}, icon="cc" * 1728
+    )
+    batches = [
+        Round(
+            id=uuid4().hex,
+            samples=[sample],
+            tiles={"3": "00" * 2352},
+            outcomes={},
+            scores={sample.key: (1, 0.25)},
+        )
+        for _ in range(21)
+    ]
+    for batch in batches:
+        a.save_round(batch, complete=True, sample=sample, changes={sample.key: 0.25})
+    stop = Event()
+    first.publish(root, batches[0].id, [sample])
+    assert len(a.rounds()) == 21
+    first.sync(a, stop)
+    assert not a.rounds()
+    assert a.evidence()[sample.key].count == 21
+    assert not list(tmp_path.rglob("*.refresh"))
+
+    second.sync(b, stop)
+    assert b.load() == [sample]
+    cursor = b.firestore_cursor()
+    assert cursor
+    third = FirestoreExchange("demo-treasure", "", community=True)
+    third.sync(b, stop)
+    assert b.firestore_cursor() != cursor and b.load() == [sample]
+    assert not b.rounds(1)
+    contribution = f"{root}/contributions/{batches[0].id}"
+    doc = second.call(contribution)
+    assert set(doc["fields"]) == {"payload", "createdAt"}
+    assert "tiles" not in doc["fields"]["payload"]["stringValue"]
+    with pytest.raises(HTTPError) as denied:
+        first.call(":commit", {"writes": [{"delete": first.database + contribution}]})
+    assert denied.value.code == 403
+    with pytest.raises(HTTPError) as denied:
+        first.call(
+            ":commit",
+            {
+                "writes": [
+                    {
+                        "update": {
+                            "name": first.database + contribution,
+                            "fields": {"payload": {"stringValue": "[]"}},
+                        }
+                    }
+                ]
+            },
+        )
+    assert denied.value.code == 403
+    with pytest.raises(HTTPError) as denied:
+        first.publish(f"/treasure_v1/{uuid4().hex}", uuid4().hex, [sample])
+    assert denied.value.code == 403
+    with pytest.raises(HTTPError) as denied:
+        second.call(f"{root}/profiles/test/rounds/{batches[0].id}")
+    assert denied.value.code == 403
+    with pytest.raises(ValueError, match="Conflicting contribution"):
+        first.publish(root, batches[0].id, [])

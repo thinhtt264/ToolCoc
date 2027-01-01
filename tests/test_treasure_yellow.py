@@ -277,37 +277,17 @@ def test_restore_preserves_offline_journal_and_rejects_conflicting_replay(tmp_pa
     assert len(library.rounds()) == 1
 
 
-def test_default_sync_discovers_public_config_only_on_background_auth(tmp_path, monkeypatch):
+def test_default_sync_uses_only_project_id(monkeypatch):
     for name in ("SHARE", "BUILD", "PROJECT", "API_KEY"):
         monkeypatch.delenv(f"TOOLCOC_TREASURE_{name}", raising=False)
-    calls = []
-
-    def respond(url, body=None, token="", **kwargs):
-        calls.append(url)
-        if url.endswith("/__/firebase/init.json"):
-            return b'{"projectId":"toolcoc","apiKey":"test-key"}'
-        assert "identitytoolkit.googleapis.com" in url
-        assert "key=test-key" in url
-        return b'{"idToken":"id","refreshToken":"refresh"}'
-
-    monkeypatch.setattr("gametool.features.treasure_hunt.sync.request", respond)
     exchange = Exchange.configured()
     assert exchange and exchange.community and exchange.project == "toolcoc"
-    assert not calls
-    assert exchange.authenticate(tmp_path) == "id"
-    assert calls[0] == "https://toolcoc.firebaseapp.com/__/firebase/init.json"
+    assert not exchange.api_key
+    monkeypatch.setenv("TOOLCOC_TREASURE_PROJECT", "demo-treasure")
+    exchange = Exchange.configured()
+    assert exchange and exchange.project == "demo-treasure"
     monkeypatch.setenv("TOOLCOC_TREASURE_SHARE", "0")
     assert Exchange.configured() is None
-
-
-def test_custom_project_uses_configured_key_without_opt_in(monkeypatch):
-    monkeypatch.delenv("TOOLCOC_TREASURE_SHARE", raising=False)
-    monkeypatch.setenv("TOOLCOC_TREASURE_PROJECT", "demo-treasure")
-    monkeypatch.delenv("TOOLCOC_TREASURE_API_KEY", raising=False)
-    assert Exchange.configured() is None
-    monkeypatch.setenv("TOOLCOC_TREASURE_API_KEY", "fake")
-    exchange = Exchange.configured()
-    assert exchange and exchange.project == "demo-treasure" and exchange.community
 
 
 def test_completed_board_then_new_tray_after_gap(tmp_path, monkeypatch):
@@ -386,3 +366,21 @@ def test_auth_failure_defers_retry_even_when_round_is_ready(tmp_path, monkeypatc
     exchange.run(library, stop, wake)
     assert delays == [30]
     assert "Firebase (400)" in exchange.status
+
+
+@pytest.mark.parametrize("width", [460, 540, 1080])
+def test_lowest_shadow_on_stage_eleven_still_gets_hints(width, tmp_path):
+    image = cv2.resize(frame("11_last_shadow"), (width, round(width * 960 / 540)))
+    board = read_board(image, 7, stage_reader(Path(__file__).parents[1] / "assets"))
+    assert board and board.yellow
+    assert len(board.slots) == 5
+    (shadow,) = board.shadows
+    assert shadow == board.slots[-1]
+    assert shadow.y > 85
+    assert board.cells.count("unknown") == 23
+    assert estimate(board, [], Event()).total > 0
+    library = Library(tmp_path / "learned", "game")
+    journal = Journal(library)
+    journal.observe(board)
+    assert journal.previous == board
+    assert not library.rounds()

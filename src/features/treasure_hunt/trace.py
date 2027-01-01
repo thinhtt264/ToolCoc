@@ -23,6 +23,8 @@ import cv2
 import numpy as np
 from gametool import __version__
 
+from .yellow import tray_crop
+
 if TYPE_CHECKING:
     from .solver import Result
     from .vision import BoardObservation
@@ -49,10 +51,13 @@ class Snapshot:
     def crop(self) -> np.ndarray:
         x, y, w, h = self.bounds
         board = self.image[y : y + h, x : x + w]
-        tray = self.image[
-            max(0, y - round(0.64 * h)) : max(0, y - round(0.28 * h)),
-            x + round(0.267 * w) : x + round(0.733 * w),
-        ]
+        if self.yellow:
+            tray = self.image[tray_crop(self.bounds)]
+        else:
+            tray = self.image[
+                max(0, y - round(0.64 * h)) : max(0, y - round(0.28 * h)),
+                x + round(0.267 * w) : x + round(0.733 * w),
+            ]
         if not tray.size:
             return board
         pad = (board.shape[1] - tray.shape[1]) // 2

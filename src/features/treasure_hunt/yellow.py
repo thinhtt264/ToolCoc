@@ -16,7 +16,22 @@ class Slot:
     icon: bytes = field(compare=False, repr=False)
 
 
-def inventory(panel: np.ndarray) -> tuple[Slot, ...]:
+def tray_crop(bounds: tuple[int, int, int, int]) -> tuple[slice, slice]:
+    left, top, width, height = bounds
+    # Include the top and bottom rows of the inventory before rejecting edge components.
+    return (
+        slice(max(0, round(top - 0.69 * height)), round(top - 0.23 * height)),
+        slice(round(left + 0.267 * width), round(left + 0.733 * width)),
+    )
+
+
+def inventory(image: np.ndarray, bounds: tuple[int, int, int, int]) -> tuple[Slot, ...]:
+    rows, cols = tray_crop(bounds)
+    panel = image[rows, cols]
+    _, top, _, height = bounds
+    # Preserve coordinates used by same-round matching and existing SQLite checkpoints.
+    core_top = round(top - 0.64 * height) - rows.start
+    core_height = round(top - 0.28 * height) - round(top - 0.64 * height)
     # The rim touches the crop boundary. Reject it, even if it has the icon colour.
     foreground = (np.max(np.abs(panel.astype(np.int16) - [85, 91, 119]), axis=2) > 22).astype(
         np.uint8
@@ -50,7 +65,7 @@ def inventory(panel: np.ndarray) -> tuple[Slot, ...]:
         slots.append(
             Slot(
                 round((x + w / 2) * 100 / panel.shape[1]),
-                round((y + h / 2) * 100 / panel.shape[0]),
+                round((y + h / 2 - core_top) * 100 / core_height),
                 bool(silhouette),
                 np.packbits(mask > 127).tobytes(),
                 f"P6\n{icon_width} 24\n255\n".encode() + rgb.tobytes(),

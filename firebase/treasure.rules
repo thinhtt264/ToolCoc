@@ -1,8 +1,21 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /treasure_v1/{path=**} {
-      allow read, write: if false;
+    match /treasure_v1/{build}/models/{model} {
+      allow get: if resource.data.status == 'verified';
+      allow list: if resource.data.status == 'verified' && request.query.limit <= 500;
+    }
+
+    match /treasure_v1/{build}/contributions/{roundId} {
+      allow get: if true;
+      allow list: if request.query.limit <= 20;
+      allow create: if roundId.matches('[a-f0-9]{32}')
+        && exists(/databases/$(database)/documents/treasure_v1/$(build))
+        && request.resource.data.keys().hasOnly(['payload', 'createdAt'])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.payload is string
+        && request.resource.data.payload.size() >= 2
+        && request.resource.data.payload.size() <= 180000;
     }
   }
 }

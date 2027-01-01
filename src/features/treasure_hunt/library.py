@@ -116,6 +116,8 @@ class Library:
                         )
             db.execute("""CREATE TABLE IF NOT EXISTS feed(
                 game TEXT PRIMARY KEY, cursor INTEGER)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS firestore_feed(
+                game TEXT PRIMARY KEY, created TEXT, name TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS checkpoint(
                 game TEXT PRIMARY KEY, id TEXT, board TEXT)""")
 
@@ -343,6 +345,31 @@ class Library:
                 ((self.namespace, s.key, s.model_dump_json()) for s in samples),
             )
             db.execute("INSERT OR REPLACE INTO feed VALUES(?,?)", (self.namespace, cursor))
+
+    def firestore_cursor(self) -> tuple[str, str] | None:
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute(
+                "SELECT created,name FROM firestore_feed WHERE game=?", (self.namespace,)
+            ).fetchone()
+            return (str(row[0]), str(row[1])) if row else None
+
+    def import_contributions(
+        self, previous: tuple[str, str] | None, cursor: tuple[str, str], samples: list[Sample]
+    ) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT created,name FROM firestore_feed WHERE game=?", (self.namespace,)
+            ).fetchone()
+            if row != previous:
+                return
+            db.executemany(
+                "INSERT OR IGNORE INTO samples(game,id,origin,payload) VALUES(?,?,'community',?)",
+                ((self.namespace, s.key, s.model_dump_json()) for s in samples),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO firestore_feed VALUES(?,?,?)", (self.namespace, *cursor)
+            )
 
 
 @dataclass

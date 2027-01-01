@@ -362,11 +362,7 @@ def read_board(
         if (
             yellow > 0.006 * width * height or outside > 0.10 * width * height
         ) and top >= height * 0.64:
-            panel = image[
-                round(top - 0.64 * height) : round(top - 0.28 * height),
-                round(left + 0.267 * width) : round(left + 0.733 * width),
-            ]
-            slots = inventory(panel)
+            slots = inventory(image, bounds)
             if diagnostics is not None:
                 diagnostics.update(reason="inventory", slot_count=len(slots), yellow_pixels=yellow)
             if 1 <= len(slots) <= 8:

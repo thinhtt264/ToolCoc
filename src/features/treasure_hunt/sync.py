@@ -79,19 +79,13 @@ class Exchange:
     @classmethod
     def configured(cls) -> Exchange | None:
         project = os.getenv("TOOLCOC_TREASURE_PROJECT", "toolcoc")
-        key = os.getenv("TOOLCOC_TREASURE_API_KEY", "").strip()
-        if (
-            os.getenv("TOOLCOC_TREASURE_SHARE") == "0"
-            or not re.fullmatch("[a-z][a-z0-9-]{4,29}", project)
-            or (project != "toolcoc" and not key)
+        if os.getenv("TOOLCOC_TREASURE_SHARE") == "0" or not re.fullmatch(
+            "[a-z][a-z0-9-]{4,29}", project
         ):
             return None
-        return cls(
-            project,
-            key,
-            community=True,
-            restore_requested=os.getenv("TOOLCOC_TREASURE_RESTORE") == "1",
-        )
+        from .firestore import FirestoreExchange
+
+        return FirestoreExchange(project, "", community=True)
 
     def authenticate(self, folder: Path) -> str:
         if not self.api_key:
@@ -139,6 +133,7 @@ class Exchange:
                 raise ValueError("Missing Firebase identity")
             self.token = self.authenticate(library.path.parent)
             self.expires = monotonic() + 3000
+
         base = (
             "http://127.0.0.1:5001/demo-treasure/asia-southeast1/treasure"
             if self.project == "demo-treasure"
@@ -267,9 +262,15 @@ class Exchange:
             return "Ngoại tuyến · chờ đồng bộ"
         if self.phase == "auth":
             return f"Lỗi đăng nhập Firebase ({error.code}) · Đã lưu trên máy"
+        if error.code == 403:
+            return "Firebase từ chối quyền truy cập · Chờ gửi lại"
         if error.code == 404:
             return "Chưa có dịch vụ đồng bộ · Đã lưu trên máy"
         return f"Lỗi đồng bộ ({error.code}) · Chờ gửi lại"
+
+    def wait_for_changes(self, wake: Event) -> None:
+        if not self.community:
+            wake.wait(300)
 
     def run(self, library: Library, stop: Event, wake: Event) -> None:
         while not stop.is_set():
@@ -296,5 +297,5 @@ class Exchange:
             if self.status != "Đã đồng bộ":
                 # Do not let new observations bypass the retry interval after a failure.
                 stop.wait(30 if self.community else 300)
-            elif not self.community:
-                wake.wait(300)
+            else:
+                self.wait_for_changes(wake)

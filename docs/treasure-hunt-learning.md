@@ -22,68 +22,37 @@ Khi chỉ một ô chưa mở chuyển sang trúng hoặc hụt, client so sánh
 Các phần có thể dùng độc lập trong `src/features/treasure_hunt`.
 
 - `model.py` định nghĩa `Sample`, `Round`, `Evidence` và giao diện `Board`. `Round.sprite(index)` ghép các ảnh 28×28 thành RGBA, để trong suốt ô thiếu và khoảng trống.
-- `library.py` quản lý SQLite, nhận diện thay đổi qua `Journal.observe` và lưu trạng thái để tiếp tục sau khi mở lại. `sync.py` trao đổi dữ liệu với Firebase.
+- `library.py` quản lý SQLite, nhận diện thay đổi qua `Journal.observe` và lưu trạng thái để tiếp tục sau khi mở lại. `firestore.py` trao đổi dữ liệu với Firestore trực tiếp.
 - `inference.estimate` nhận bàn, danh sách mẫu và điểm tin cậy. Có thể truyền từ điển `forecasts` để nhận dự đoán theo mẫu. `assistant.py` nối các phần này vào giao diện.
 
 Ảnh kiểm chứng trong tests/fixtures/treasure_hunt gồm hai ảnh bàn nhỏ và khung 022, 026, 036 của lượt 4437. Đã che hai bên vùng người chơi. Kiểm tra xoay, học khi thu hồi và đồng bộ sử dụng thêm tình huống mô phỏng. Cần đo lại trên Windows với các lượt chơi thật để hiệu chỉnh.
 
 ## Đồng bộ mặc định
 
-Mỗi phiên bàn vàng dùng Firebase Auth ẩn danh và một luồng nền gọi HTTP Cloud Function. Khi hết bóng hoặc nhận diện được bàn mới, tool đưa một gói của màn vừa chơi vào hàng đợi SQLite. Mất dấu bàn tạm thời giữ lại trạng thái. Khi kết nối lại, client gửi lại cùng mã màn để backend loại bản trùng. Gói gồm ảnh mảnh, các mẫu đã xác nhận, vị trí gốc của từng mẫu và kết quả đào rõ ràng. Các mảnh chưa xác định vật phẩm cũng được gửi. Không gửi toàn màn hình, tên người chơi hoặc tài khoản game.
+ToolCoc mặc định dùng project `toolcoc`. Khi hết bóng hoặc nhận diện được bàn mới, client gửi một gói mẫu thu nhỏ vào Firestore theo mã màn. Gói gồm bóng, hình chiếm ô, icon và ảnh mảnh 12×12. Client tải mẫu mới trong nền mỗi 10 giây và tính lại gợi ý khi SQLite cập nhật. Khi lỗi mạng, client giữ hàng đợi và thử lại sau 30 giây.
 
-Client chờ thông báo Firestore qua Cloud Function, mỗi yêu cầu chờ tối đa 6 giây rồi nối lại. Chỉ tải phần mẫu mới theo số phiên bản. Gợi ý dùng bản sao SQLite và được tính lại khi dữ liệu đổi. Các mẫu verified cũ và danh sách thu hồi được kiểm tra định kỳ 5 phút. Lỗi mạng giữ hàng đợi và thử lại sau 30 giây.
+Lịch sử đầy đủ, ảnh 28×28 và điểm tin cậy lưu trong SQLite. Để chuyển lịch sử sang máy khác, đóng ToolCoc rồi sao chép tệp `%APPDATA%\GameTool\treasure-<project>.sqlite3`. `TOOLCOC_TREASURE_SHARE=0` chuyển sang thư viện cục bộ `treasure-local.sqlite3`. Dữ liệu từ thư viện cục bộ không được tự nhập vào thư viện chia sẻ.
 
-Firebase lưu refresh token ở thư mục dữ liệu người dùng trong tệp `treasure-<project>.refresh`. Giữ tệp này riêng tư. Không đóng gói token hoặc khóa quản trị trong bản phát hành.
+### Cấu hình và kiểm thử
 
-Mỗi project có tệp `treasure-<project>.sqlite3` riêng và mẫu phân tách theo build cấu hình. Dữ liệu từ thư viện local cũ không tự gửi. Nếu không chỉ định build, client dùng tên chung `yellow-v1`. Đặt build theo phiên bản thực tế để tách các đợt cập nhật.
+Tạo Firestore mặc định và document `treasure_v1/{build}` để cho phép ghi mẫu cho build đó. Project mặc định có build `yellow-v1`. Có thể đặt project và build qua `TOOLCOC_TREASURE_PROJECT` và `TOOLCOC_TREASURE_BUILD`. Luồng này chỉ dùng Firestore REST.
 
-### Khôi phục trên máy mới
-
-Máy cũ cần đồng bộ thành công trước khi chuyển. Client ghi số lần đánh giá và tổng mức cải thiện theo mẫu vào từng màn. Khi nâng cấp SQLite cũ, client chụp lại điểm tích lũy một lần và gửi riêng vào `treasure_v1/{build}/profiles/{uid_hash}/baselines`. Màn cũ vẫn đọc được nếu thiếu trường `scores`. Điểm cũ chỉ khôi phục được khi máy còn giữ SQLite gốc đã đồng bộ bản chụp.
-
-1. Đóng ứng dụng trên hai máy. Dùng phương thức chuyển tệp riêng tư để đưa `treasure-<project>.refresh` từ máy cũ vào thư mục GameTool trên máy mới. Giữ nguyên tệp của tài khoản khác nếu máy mới đang có sẵn một danh tính. Tệp này cấp quyền truy cập danh tính Firebase ẩn danh, cần bảo mật như mật khẩu.
-2. Dùng cùng project và build. Đặt thêm `TOOLCOC_TREASURE_RESTORE=1` cho phiên cần khôi phục, mở Treasure Hunt và bắt đầu theo dõi bàn vàng. Sau khi đồng bộ thành công có thể bỏ biến này.
-3. Client tải lịch sử của UID đã xác thực theo từng trang 10 màn, nhập vào SQLite và cộng điểm một lần theo mã màn. Các bản ghi khôi phục được đánh dấu đã gửi. Màn đang chơi và hàng đợi cục bộ được giữ lại. Chạy lại sau khi gián đoạn sẽ bỏ qua các trang đã nhập.
-
-Có thể gọi `Exchange.restore(library, stop)` trực tiếp từ Python để khôi phục theo yêu cầu. Giá trị trả về là số màn mới được nhập. Nếu mất cả danh tính Firebase lẫn bản sao token thì máy mới sẽ không truy cập được lịch sử riêng của UID cũ.
-
-### Thử bằng Emulator Suite
-
-Dùng Python 3.12, Firebase CLI và JDK 21. Từ thư mục gốc tạo môi trường cho backend và chạy emulator với project thử. Không triển khai cấu hình này lên project đang dùng Hosting.
+Đối chiếu `firebase/treasure.rules` với các collection đang dùng. Bỏ rule tổng quát cấp quyền ghi toàn database. Khi project chỉ có Treasure Hunt, có thể triển khai riêng Firestore Rules.
 
 ```sh
-rtk uv venv --python 3.12 firebase/treasure/venv
-rtk uv pip install --python firebase/treasure/venv/bin/python -r firebase/treasure/requirements.txt
-rtk firebase emulators:start --config firebase/treasure.json --project demo-treasure --only auth,firestore,functions
+rtk firebase deploy --only firestore:rules --config firebase/treasure.json --project toolcoc
 ```
 
-Trên Windows đường dẫn Python trong venv là `firebase\treasure\venv\Scripts\python.exe`. Ở terminal thứ hai trên macOS hoặc Linux chạy kiểm tra hai client.
+Firestore cho đọc mẫu verified tại `treasure_v1/{build}/models` và đọc hoặc tạo gói thu nhỏ tại `treasure_v1/{build}/contributions`. Các ghi chép cộng đồng do client gửi và được thử với độ tin cậy thấp. Nội dung sai định dạng sẽ bị client bỏ qua. Quyền ghi công khai có thể tiêu hao hạn mức Firestore, vì vậy quyền tạo chỉ áp dụng cho document gói mẫu có mã màn và giới hạn kích thước. Client không có quyền sửa hoặc xóa gói đã gửi.
+
+Dùng Firebase CLI và JDK 21 để chạy bài thử trực tiếp. Bài thử tự đăng ký build trong Emulator.
 
 ```sh
-rtk proxy env TEST_TREASURE_EMULATOR=1 uv run --extra dev pytest -q tests/test_treasure_emulator.py
+rtk firebase emulators:start --config firebase/treasure.json --project demo-treasure --only firestore
+rtk proxy env TEST_TREASURE_EMULATOR=1 uv run --extra dev pytest -q tests/test_treasure_emulator.py -k direct
 ```
 
-Để chạy giao diện Windows với emulator đang mở trên cùng máy, đặt biến cho tiến trình trước khi mở app. Ví dụ trong PowerShell với bộ ảnh build 4437.
-
-```powershell
-$env:TOOLCOC_TREASURE_PROJECT = "demo-treasure"
-$env:TOOLCOC_TREASURE_API_KEY = "fake"
-$env:TOOLCOC_TREASURE_BUILD = "4437"
-rtk bun run gui:windows
-```
-
-### Trước khi dùng dịch vụ thật
-
-1. Xác minh project đích và chi phí. [Cloud Functions yêu cầu gói Blaze khi triển khai](https://firebase.google.com/docs/functions/get-started). Bật [Anonymous Auth](https://firebase.google.com/docs/auth/web/anonymous-auth) và tạo Firestore mặc định. Giới hạn quyền của tài khoản chạy Function.
-2. Dùng chính sách chặn client ghi hoặc đọc trực tiếp `treasure_v1`. Đối chiếu `firebase/treasure.rules` với security rules hiện có, đặc biệt các quyền cấp rộng. Không ghi đè rules toàn dự án bằng tệp thử. Giữ cấu hình Hosting cập nhật ứng dụng độc lập.
-3. Rà soát giới hạn lưu lượng, chi phí đọc và chống lạm dụng trước khi phát hành rộng. Triển khai riêng codebase `treasure` ở `asia-southeast1`. Nếu dùng bản lưu R2 riêng, cấp `TREASURE_R2_BUCKET`, `TREASURE_R2_ENDPOINT`, `TREASURE_R2_ID`, `TREASURE_R2_SECRET` cho backend qua môi trường bảo mật. Bản thử chỉ lưu gói JSON mẫu vào R2 khi có cấu hình. Không dùng bucket public cập nhật ứng dụng cho dữ liệu mẫu.
-4. Client lấy Web API key công khai của project `toolcoc` từ Firebase Hosting trong luồng nền. Có thể đặt project và Web API key riêng bằng biến môi trường. Đặt `TOOLCOC_TREASURE_SHARE=0` trước khi mở tool để chỉ dùng thư viện `treasure-local.sqlite3`. Không cấp service account cho máy người chơi.
-
-### Dữ liệu trên Firebase
-
-Mỗi màn nằm tại `treasure_v1/{build}/rounds/{uid_hash}-{round_id}`. Backend kiểm tra kích thước, định dạng, giới hạn 100 lượt gửi mới mỗi UID mỗi ngày UTC và ghi cả màn trong một giao dịch. Các mẫu mới nằm ở `models/{sha256}` với trạng thái `pending`. Client mới tự thử mẫu pending và cập nhật độ tin cậy bằng kết quả trên máy. Mẫu trùng nội dung dùng chung một bản. Thiết lập `blocked` sẽ gỡ mẫu khỏi bản sao cộng đồng trong lần đồng bộ danh sách thu hồi tiếp theo.
-
-Giao thức cũ vẫn gửi từng mẫu và tải mẫu verified. Giới hạn 500 mẫu áp dụng cho danh sách verified cũ. Luồng mới tải từng trang tối đa 100 mẫu và giữ nguyên nhóm cùng phiên bản. Tính năng lưu R2 chỉ áp dụng cho giao thức cũ.
+Các bài kiểm tra giao thức Cloud Function cũ chạy với các emulator `auth,firestore,functions` và môi trường Python 3.12 trong `firebase/treasure/venv`.
 
 ## Đọc log Treasure Hunt trên Windows
 
