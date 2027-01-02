@@ -13,6 +13,7 @@ from typing import Any
 
 import cv2
 from gametool.core import Frame
+from gametool.desktop.ticket import SessionReport
 
 TRACE_DIRECTORY_DATE_FORMAT = "%Y%m%d_%H%M%S"
 
@@ -108,8 +109,9 @@ def explain_runner_frame(runner: Any, frame: Frame) -> dict[str, Any]:
 class CaptureTrace:
     """Keep recent normalized frames in memory and persist them only on failure."""
 
-    def __init__(self, output: Path, max_frames: int = 8):
+    def __init__(self, output: Path, max_frames: int = 8, report: SessionReport | None = None):
         self.output = output
+        self.report = report
         self.frames: deque[tuple[Frame, dict[str, Any]]] = deque(maxlen=max_frames)
 
     def record(
@@ -141,6 +143,13 @@ class CaptureTrace:
             "events": [],
         }
         self.frames.append((Frame(frame.image.copy(), frame.timestamp, frame.index), metadata))
+        if self.report is not None:
+            self.report.observe(
+                self.frames[-1][0].image, backend, frame_index=frame.index,
+                capture_ms=metadata["capture_ms"], age_ms=metadata["age_ms"],
+                capture_reason=metadata["capture_reason"], input_backend=metadata["input_backend"],
+                raw_size=metadata["raw_size"], post_click_ms=metadata["post_click_ms"],
+            )
         return metadata
 
     def add_event(self, event: dict[str, Any]) -> None:

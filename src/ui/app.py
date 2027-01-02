@@ -28,16 +28,16 @@ from gametool.desktop.session import (
     save_settings,
     write_log_event,
 )
+from gametool.desktop.ticket import SessionReport
 from gametool.features.artifact_adventure import session as artifact_adventure_session
 from gametool.features.campaign.runner import run_campaign
 from gametool.features.campaign.runtime import CampaignRuntimeCache
 from gametool.features.campaign.selection import CampaignFormationSelection
-from gametool.features.campaign.ticket import CampaignReport
 from gametool.features.fishing import session as fishing_session
 from gametool.features.rally import session as rally_session
 from gametool.features.rally.runner import RallyProgress
 from gametool.observability import finish_usage_session, start_usage_session
-from gametool.ui import donate, event_pump, session, updates
+from gametool.ui import donate, event_pump, session, tickets, updates
 from gametool.ui.migration import discord_button, open_discord, show_migration
 from gametool.ui.tabs import artifact_adventure, fishing, rally, treasure_hunt
 from gametool.ui.tabs.campaign import formation_view
@@ -65,8 +65,7 @@ class GameToolWindow:
     _update_lock: UpdateLock | None = None
     _donate_cat_image: tk.PhotoImage
     _donate_qr_image: tk.PhotoImage
-    _campaign_report: CampaignReport | None = None
-    campaign_ticket_button: ttk.Button
+    ticket_button: ttk.Button
 
     _start_checked_worker = session.start_checked_worker
     _starts_blocked = session.starts_blocked
@@ -166,6 +165,7 @@ class GameToolWindow:
             "artifact_adventure"
         )
         self.messages: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._reports: dict[str, SessionReport] = {}
         self.worker: threading.Thread | None = None
         self.ldplayer_target: LdWindow | None = None
         self._clear_after_stop = False
@@ -251,12 +251,12 @@ class GameToolWindow:
         campaign_tab = ttk.Frame(self.notebook, padding=8)
         rally_tab = ttk.Frame(self.notebook, padding=8)
         treasure_tab = ttk.Frame(self.notebook, padding=8)
-        self._log_directories = {
-            str(adventure_tab): "output",
-            str(fishing_tab): "fishing/output",
-            str(campaign_tab): "campaign/output",
-            str(rally_tab): "rally/output",
-            str(treasure_tab): "treasure_hunt/output",
+        self._log_modules = {
+            str(adventure_tab): "artifact_adventure",
+            str(fishing_tab): "fishing",
+            str(campaign_tab): "campaign",
+            str(rally_tab): "rally",
+            str(treasure_tab): "treasure_hunt",
         }
         self.notebook.add(adventure_tab, text="Phiêu Lưu Cổ Vật")
         self.notebook.add(fishing_tab, text="Câu Cá")
@@ -282,6 +282,7 @@ class GameToolWindow:
         ) = treasure_hunt.build(
             treasure_tab, lambda: self.ldplayer_target, self._refresh_start_buttons,
             lambda: not self._starts_blocked() and self.worker is None,
+            lambda report: self._reports.update(treasure_hunt=report),
         )
         if sys.platform == "win32":
             self._build_ldplayer_menu()
@@ -300,6 +301,11 @@ class GameToolWindow:
             update_row, text="Mở thư mục log", command=self.open_log_directory
         )
         self.open_logs_button.pack(side="left", padx=(12, 0))
+        if sys.platform == "win32":
+            self.ticket_button = ttk.Button(
+                update_row, text="Gửi báo lỗi", command=partial(tickets.prepare, self)
+            )
+            self.ticket_button.pack(side="left", padx=(8, 0))
         self.update_button = ttk.Button(
             update_row, text="Kiểm tra cập nhật", command=self.check_updates
         )
@@ -447,10 +453,10 @@ class GameToolWindow:
     def open_log_directory(self) -> None:
         try:
             selected = self.notebook.select()  # type: ignore[no-untyped-call]
-            directory = self._log_directories.get(selected)
-            if directory is None:
+            module = self._log_modules.get(selected)
+            if module is None:
                 return
-            output = data_root() / directory
+            output = SessionReport.for_module(data_root(), module).output
             output.mkdir(parents=True, exist_ok=True)
             command = (
                 "explorer"
@@ -535,8 +541,6 @@ class GameToolWindow:
         if self.worker is not None:
             return
         self._campaign_pinball_run = self.campaign_return_to_pinball.get()
-        self._campaign_report = CampaignReport(data_root() / "campaign/output")
-        self._campaign_report.record({"event": "start"})
         self.active_module = "campaign"
         self.campaign_control.stop_event.clear()
         self._campaign_wait_notice_logged = False
@@ -575,7 +579,7 @@ class GameToolWindow:
             messages.put({"event": "campaign_runtime_ready"})
         except Exception as error:  # noqa: BLE001 - report background preload failures
             write_log_event(
-                data_root() / "campaign/output",
+                data_root() / "logs",
                 {"event": "campaign_runtime_error", "reason": str(error)},
                 error,
             )
@@ -658,20 +662,26 @@ class GameToolWindow:
             return
         for row in self.log.get_children():
             self.log.delete(row)
+        getattr(self, "_reports", {}).pop("artifact_adventure", None)
         self.status_var.set("Đã xóa log và ảnh chụp")
 
     def run_worker(self) -> None:
         artifact_adventure_session.run_session_worker(
-            self.control, self.messages.put, self.assets_installer, self.update_state
+            self.control, self.messages.put, self.assets_installer, self.update_state,
+            report=getattr(self, "_reports", {}).get("artifact_adventure"),
         )
 
     def run_rally_worker(self) -> None:
         rally_session.run_session_worker(
             self.rally_control, self.messages.put, progress=self.rally_progress,
+            report=getattr(self, "_reports", {}).get("rally"),
         )
 
     def run_fishing_worker(self) -> None:
-        fishing_session.run_session_worker(self.fishing_control, self.messages.put)
+        fishing_session.run_session_worker(
+            self.fishing_control, self.messages.put,
+            report=getattr(self, "_reports", {}).get("fishing"),
+        )
 
     def run_campaign_worker(
         self,
@@ -687,7 +697,7 @@ class GameToolWindow:
             return_to_pinball=getattr(self, "_campaign_pinball_run", False),
             device=device,
             output=output,
-            report=self._campaign_report if output is None else None,
+            report=getattr(self, "_reports", {}).get("campaign") if output is None else None,
         )
 
     def close(self) -> None:

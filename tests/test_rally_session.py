@@ -112,7 +112,7 @@ def test_worker_restarts_failed_sessions_with_shared_progress(monkeypatch, tmp_p
     attempts = []
     published = []
 
-    def run_attempt(control, publish, output, attempt_progress):
+    def run_attempt(control, publish, output, attempt_progress, report):
         assert attempt_progress is progress
         attempts.append(progress.joined)
         if len(attempts) == 2:

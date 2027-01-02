@@ -21,6 +21,7 @@ from gametool.desktop.session import (
     select_ldplayer_window,
     wait_for_start,
 )
+from gametool.desktop.ticket import SessionReport
 from gametool.desktop.window_binding import PinnedViewport
 from gametool.desktop.windows import (
     PostMessageInput,
@@ -32,21 +33,29 @@ from gametool.features.artifact_adventure.compile import compile_runner
 from gametool.features.fishing.runner import FishingBaitBudget, FishingBaitReader, FishingRunner
 
 
-def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any]], None]) -> None:
-    output = data_root() / "fishing/output"
+def run_session_worker(
+    control: DesktopControl, publish: Callable[[dict[str, Any]], None],
+    report: SessionReport | None = None,
+) -> None:
+    if report is None:
+        report = SessionReport.for_module(data_root(), "fishing")
+        report.begin()
+    output = report.workdir
+    persist = output == report.output
     home_confirmed = False
 
     def emit(event: dict[str, Any]) -> None:
         nonlocal home_confirmed
         if event["event"] == "session_end":
             home_confirmed = event.get("reason") == "returned_to_home"
-        publish_worker_event(publish, output, event)
+        report.record(event)
+        publish_worker_event(publish, output, event, persist=persist)
 
     try:
         adb_path, serial, title = discover_ldplayer()
         settings = control.settings()
         bait_budget = FishingBaitBudget(FishingBaitReader(), settings.bait_stop_at)
-        emit({"event": "device", "title": title, "serial": serial})
+        emit({"event": "device", "title": title, "serial": serial, "bait_stop_at": settings.bait_stop_at})
         adb = AdbClient(str(adb_path), serial)
         density = adb.display_density()
         fast_capture = sys.platform == "win32"
@@ -91,6 +100,7 @@ def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any
                     density,
                     framebuffer_size=framebuffer_size,
                     manage_source=False,
+                    report=report,
                 )
             except Exception:
                 source.stop()
@@ -112,6 +122,7 @@ def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any
                     output=output,
                     emit=emit,
                     manage_source=False,
+                    report=report,
                 )
             except Exception:
                 source.stop()
@@ -130,13 +141,17 @@ def run_session_worker(control: DesktopControl, publish: Callable[[dict[str, Any
         finally:
             source.stop()
     except DisplayConfigurationError as error:
+        report.record(error.event(), error)
         publish(error.event())
     except Exception as error:  # noqa: BLE001 - surface worker failures in the GUI
+        report.record({"event": "error", "reason": str(error)}, error)
         publish_worker_event(
             publish,
             output,
             {"event": "error", "reason": str(error), "traceback": traceback.format_exc()},
             error,
+            persist=persist,
         )
     finally:
+        report.finish()
         publish({"event": "worker_done"})

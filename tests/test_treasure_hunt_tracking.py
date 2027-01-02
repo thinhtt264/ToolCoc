@@ -4,6 +4,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from time import monotonic, sleep
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import cv2
 import numpy as np
@@ -338,22 +339,19 @@ def test_start_tracks_frames_and_refreshes_grid(monkeypatch, tmp_path):
         toggle.invoke()
         wait_until(lambda: source.stopped)
         assert "%" not in "".join(texts())
-        (run,) = (tmp_path / "treasure_hunt/output").iterdir()
-        summary = run / "summary.json"
-        wait_until(
-            lambda: summary.exists() and json.loads(summary.read_text())["counts"].get("stop")
-        )
-        rows = [
-            json.loads(line)
-            for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
-        ]
-        assert {r["run"] for r in rows} == {run.name}
+        output = tmp_path / "treasure_hunt/output"
+        archive = output / "ToolCoc-latest.zip"
+        wait_until(lambda: list(output.iterdir()) == [archive])
+        with ZipFile(archive) as zip_file:
+            timeline = json.loads(zip_file.read("timeline.json"))
+            assert all(image["file"] in zip_file.namelist() for image in timeline["images"])
+        rows = timeline["events"]
         assert rows[0]["event"] == "start" and rows[-1]["outcome"] == "stopped"
         assert any(r["event"] == "reopened" for r in rows)
         radar = next(r for r in rows if r.get("raw_aims") == [27, 29, 32] and r["event"] == "board")
         assert radar["aims"] == radar["raw_aims"]
         assert len(radar["cells"]) == 49
-        assert all((run / file).exists() for file in radar["images"].values())
+        assert any(item["event"] == "board" for item in timeline["images"])
         preview = next(r for r in rows if r["event"] == "preview" and r["frame"] == radar["frame"])
         assert preview["recommended"] == radar["aims"]
         assert preview["radar_ms"] >= radar["stable_ms"]
@@ -364,6 +362,6 @@ def test_start_tracks_frames_and_refreshes_grid(monkeypatch, tmp_path):
         assert logged["solve"]["valid"] > 0
         assert logged["render"]["end_to_end_ms"] >= logged["solve"]["solve_ms"]
         assert len(logged["solve"]["probabilities"]) == 49
-        assert json.loads(summary.read_text())["metrics_ms"]["render.end_to_end"]["p95"] > 0
+        assert rows[-1]["metrics_ms"]["render.end_to_end"]["p95"] > 0
     finally:
         root.destroy()

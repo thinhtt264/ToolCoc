@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import queue
 import threading
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 from gametool.ui import app as gui
 from gametool.ui import session
@@ -15,6 +17,7 @@ def test_gui_tracks_module_only_after_preflight(tmp_path: Path, monkeypatch: Any
     window.active_module = "campaign"
     window.messages = queue.Queue()
     monkeypatch.setattr(gui, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(session, "data_root", lambda: tmp_path)
     monkeypatch.setattr(
         session,
         "track_module_started",
@@ -29,6 +32,10 @@ def test_gui_tracks_module_only_after_preflight(tmp_path: Path, monkeypatch: Any
     window.worker.join(timeout=2)
     assert recorded == []
     assert window.messages.get_nowait()["event"] == "preflight_error"
+    (archive,) = (tmp_path / "campaign/output").iterdir()
+    assert archive.name == "ToolCoc-latest.zip"
+    with ZipFile(archive) as log:
+        assert json.loads(log.read("timeline.json"))["incident"]["event"] == "preflight_error"
 
     class Adb:
         def __init__(self, path: str, serial: str) -> None:

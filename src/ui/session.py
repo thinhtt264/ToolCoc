@@ -14,6 +14,7 @@ from gametool.desktop.session import (
     discover_ldplayer,
     pin_ldplayer,
 )
+from gametool.desktop.ticket import SessionReport
 from gametool.features.campaign.metrics import CampaignMetrics
 from gametool.observability import track_module_started
 
@@ -92,25 +93,40 @@ def start_checked_worker(
         return
     module = getattr(self, "active_module", None)
     selected = getattr(self, "ldplayer_target", None)
-    report = getattr(self, "_campaign_report", None) if module == "campaign" else None
+    report = None
+    if module is not None:
+        report = SessionReport.for_module(data_root(), module)
+        if not hasattr(self, "_reports"):
+            self._reports = {}
+        self._reports[module] = report
+        log = getattr(self, "log" if module == "artifact_adventure" else f"{module}_log", None)
+        if log is not None:
+            log.delete(*log.get_children())
 
     def finish_preflight(outcome: str) -> None:
         if module == "campaign":
-            metrics = CampaignMetrics(data_root() / "campaign/output")
+            metrics = CampaignMetrics(report.workdir if report is not None else data_root() / "campaign/output")
             if report is not None:
                 metrics.run = report.run
-                report.prune()
+                metrics.report = report
             metrics.outcome = outcome
             self.messages.put(
                 {"event": "campaign_monitor", "saved": metrics.finish(), "run": metrics.run}
             )
+        if report is not None:
+            report.finish()
         self.messages.put({"event": "worker_done"})
 
     def run() -> None:
+        if report is not None:
+            report.begin(transient=True)
         try:
             adb_path, serial, _title = discover_ldplayer()
             adb = AdbClient(str(adb_path), serial)
-            checked_framebuffer(adb, adb.display_density())
+            density = adb.display_density()
+            size = checked_framebuffer(adb, density)
+            if report is not None:
+                report.record({"event": "preflight", "raw_size": size, "density": density})
         except Exception as error:  # noqa: BLE001 - show failed preflight in the GUI
             event = (
                 error.event()
@@ -123,6 +139,8 @@ def start_checked_worker(
             finish_preflight("preflight_error")
             return
         if stop_event.is_set() or starts_blocked(self):
+            if report is not None:
+                report.record({"event": "stopped"})
             self.messages.put({"event": "stopped"})
             finish_preflight("stopped")
             return
@@ -134,5 +152,5 @@ def start_checked_worker(
         with pin_ldplayer(selected):
             run()
 
-    self.worker = threading.Thread(target=run_on_target, name=name, daemon=module != "campaign")
+    self.worker = threading.Thread(target=run_on_target, name=name, daemon=False)
     self.worker.start()

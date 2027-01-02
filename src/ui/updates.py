@@ -204,7 +204,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
             self._update_in_progress = False
             self._pending_update = None
             write_log_event(
-                data_root() / "output",
+                data_root() / "logs",
                 {
                     "event": "update_error",
                     "reason": event["message"],

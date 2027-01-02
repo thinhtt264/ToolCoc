@@ -26,6 +26,7 @@ from gametool.desktop.session import (
     select_ldplayer_window,
     write_log_event,
 )
+from gametool.desktop.ticket import REPORT_PRUNE_INTERVAL_S, SessionReport
 from gametool.desktop.window_binding import PinnedViewport
 from gametool.desktop.windows import (
     PostMessageInput,
@@ -57,7 +58,7 @@ from gametool.features.campaign.retry import (
 )
 from gametool.features.campaign.runtime import CampaignRuntimeCache
 from gametool.features.campaign.selection import CampaignFormationSelection
-from gametool.features.campaign.ticket import REPORT_PRUNE_INTERVAL_S, CampaignReport
+from gametool.features.campaign.ticket import CampaignReport
 from gametool.features.campaign.transitions import TransitionHints, TransitionTap, game_build
 
 
@@ -71,16 +72,20 @@ def run_campaign(
     device: tuple[Path, str, str] | None = None,
     output: Path | None = None,
     retry_after_error: bool = True,
-    report: CampaignReport | None = None,
+    report: SessionReport | None = None,
     _metrics: CampaignMetrics | None = None,
     _tracker: CampaignLossTracker | None = None,
     _pinball: PinballSession | None = None,
 ) -> None:
-    output = output or data_root() / "campaign/output"
-    report = report or CampaignReport(output)
+    if report is None:
+        report = CampaignReport(output or data_root() / "campaign/output")
+        report.begin()
+    output = report.workdir
+    persist = output == report.output
     metrics = _metrics or CampaignMetrics(output)
     if _metrics is None:
         metrics.run = report.run
+        metrics.report = report
         report.prune()
     next_prune = time.monotonic() + REPORT_PRUNE_INTERVAL_S
     token = active_metrics.set(metrics)
@@ -95,23 +100,27 @@ def run_campaign(
         nonlocal next_prune
         name = event["event"]
         measure("action", name=name)
-        report.record({"stage": metrics.stage, **event}, exception)
         if pinball and hints and (exception is not None or name.endswith("_timeout")):
             hints.poll(force=True)
             event = {**event, "logcat": hints.popup_diagnostics()}
+        report.record({"stage": metrics.stage, "turn": metrics.turn, **event}, exception)
         if name.startswith("campaign_"):
-            write_log_event(output, event, exception)
-        publish_worker_event(publish, output, event, exception)
+            write_log_event(output, event, exception, persist=persist)
+        publish_worker_event(publish, output, event, exception, persist=persist)
         if event.get("diagnosis") or time.monotonic() >= next_prune:
             report.prune()
             next_prune = time.monotonic() + REPORT_PRUNE_INTERVAL_S
 
     try:
         adb_path, serial, title = device or discover_ldplayer()
-        emit({"event": "device", "title": title, "serial": serial})
         adb = AdbClient(str(adb_path), serial)
         density = adb.display_density()
         fast_capture = sys.platform == "win32" and device is None
+        emit({
+            "event": "device", "title": title, "serial": serial, "density": density,
+            "capture_backend": "wgc" if fast_capture else "adb",
+            "return_to_pinball": return_to_pinball,
+        })
         source: AdbFrameSource | WgcSource
         controller: InputController
         fallback_source: AdbFrameSource | None = None
@@ -150,10 +159,10 @@ def run_campaign(
         runtime = cache.get()
         build = game_build(adb)
         hints = TransitionHints(adb)
-        capture = CampaignCapture(source)
+        capture = CampaignCapture(source, report=report)
         if hasattr(runtime, "board") and hasattr(runtime.board, "portraits"):
             runtime.board.portraits.build = build
-        cache_root = campaign_card_cache_root(output)
+        cache_root = campaign_card_cache_root(report.output)
         if build:
             card_cache = CampaignCardCache(cache_root, serial, resource_root() / "assets", build)
         else:
@@ -162,6 +171,10 @@ def run_campaign(
                 card_cache.persistent = False
                 card_cache.samples.clear()
         measure("session", mode="pinball" if return_to_pinball else "auto", build=build)
+        report.record({
+            "event": "campaign_session", "mode": "pinball" if return_to_pinball else "auto",
+            "game_build": build,
+        })
         detector = runtime.home
         stage_reader = runtime.stage
         if loss_tracker is None or loss_tracker.serial != serial:
@@ -474,7 +487,20 @@ def run_campaign(
                         )
                         return
                     if now >= next_wait_notice:
-                        emit({"event": "campaign_waiting_for_bar"})
+                        emit({
+                            "event": "campaign_waiting_for_bar",
+                            "auto_battle_visible": auto_battle_visible,
+                            "battle_visible": battle_visible,
+                            "observed_stage": (
+                                f"{observed_stage[0]}-{observed_stage[1]}" if observed_stage else None
+                            ),
+                            "battle_elapsed_s": (
+                                round(now - battle_started_at, 2) if battle_started_at is not None
+                                else None
+                            ),
+                            "capture_backend": capture.last_backend,
+                            "frame_index": frame.index,
+                        })
                         next_wait_notice = now + 10
                     waiting = time.monotonic()
                     hinted = transition_deadline is not None and hints.poll()
@@ -692,19 +718,29 @@ def run_campaign(
                     if control.stop_event.is_set():
                         emit({"event": "stopped"})
                         return
+                    observed_count = None
                     if frame.timestamp:
                         ready = capture.latest()
                         if ready is None:
                             measure("rescan", reason="capture_unavailable_before_battle")
                             continue
-                        if (
-                            not detector.deployment_ready(ready.image)
-                            or stage_reader.read(ready.image) != stage_code
-                            or runtime.count.read(ready.image)
-                            != (len(signature) if signature is not None else 15)
-                        ):
+                        ready_bar = detector.deployment_ready(ready.image)
+                        ready_stage = stage_reader.read(ready.image) if ready_bar else None
+                        if ready_stage == stage_code:
+                            observed_count = runtime.count.read(ready.image)
+                        if observed_count != (len(signature) if signature is not None else 15):
+                            report.record({
+                                "event": "campaign_board_changed", "stage": code,
+                                "deployment_ready": ready_bar, "observed_stage": ready_stage,
+                                "expected_count": len(signature) if signature is not None else 15,
+                                "observed_count": observed_count, "frame_index": ready.index,
+                            })
                             raise RuntimeError("Campaign board changed before battle")
-                    emit({"event": "campaign_battle_progress"})
+                    emit({
+                        "event": "campaign_battle_progress",
+                        "expected_count": len(signature) if signature is not None else 15,
+                        "observed_count": observed_count,
+                    })
                     battle_stage = code
                     starting = time.perf_counter()
                     battle = start_auto_battle(
@@ -726,6 +762,8 @@ def run_campaign(
                         {
                             "event": "campaign_battle",
                             "started": battle.started,
+                            "frame_index": battle.frame.index,
+                            "elapsed_ms": round((time.perf_counter() - starting) * 1000),
                             "frame": str(battle_frame),
                         }
                     )
@@ -867,6 +905,7 @@ def run_campaign(
             if control.stop_event.is_set():
                 metrics.outcome = "stopped"
             saved = metrics.finish()
+            report.finish()
             report.prune()
             publish({"event": "campaign_monitor", "saved": saved, "run": metrics.run})
             publish({"event": "worker_done"})

@@ -6,7 +6,7 @@ import queue
 from tkinter import messagebox
 from typing import TYPE_CHECKING, Any
 
-from gametool.ui import updates
+from gametool.ui import tickets, updates
 from gametool.ui.tabs import fishing, rally
 from gametool.ui.tabs.campaign import tab as campaign
 
@@ -21,7 +21,18 @@ def poll(self: GameToolWindow) -> None:
     try:
         while True:
             event = self.messages.get_nowait()
+            report = getattr(self, "_reports", {}).get(getattr(self, "active_module", None))
+            if report is not None and report.workdir != report.output:
+                event = {
+                    **event,
+                    **{
+                        key: str(report.archive)
+                        for key in ("frame", "diagnosis", "trace")
+                        if isinstance(event.get(key), str) and event[key]
+                    },
+                }
             for handle in (
+                tickets.handle_event,
                 campaign.handle_event,
                 fishing.handle_event,
                 rally.handle_event,
@@ -61,7 +72,7 @@ def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
             self.append_log(
                 "Tạm dừng",
                 f"{event['reason']} · {event['frame']}"
-                + (f" · trace {event['trace']}" if event.get("trace") else ""),
+                + (f" · trace {event['trace']}" if event.get("trace") and event["trace"] != event["frame"] else ""),
             )
         case "session_end":
             self.status_var.set("Hoàn tất session")

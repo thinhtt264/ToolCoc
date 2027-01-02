@@ -22,6 +22,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 from gametool import __version__
+from gametool.desktop.ticket import SessionReport
 
 from .yellow import tray_crop
 
@@ -84,7 +85,7 @@ class Snapshot:
 
 
 class Trace:
-    def __init__(self, output: Path | None = None, **context: object):
+    def __init__(self, output: Path | None = None, *, transient: bool = False, **context: object):
         self.started = monotonic()
         self.run = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:10]
         self.folder = (output or Path()) / self.run
@@ -95,10 +96,14 @@ class Trace:
         self.dropped = 0
         self.outcome = "running"
         self.images = os.getenv("TOOLCOC_TREASURE_IMAGES", "1") != "0"
-        self.worker = Thread(target=self._write, daemon=True, name="treasure-log")
+        self.worker = Thread(target=self._write, daemon=not transient, name="treasure-log")
+        self.report: SessionReport | None = None
         if output is None:
             self.closed.set()
             return
+        self.report = SessionReport(output, "Treasure Hunt")
+        self.report.begin(transient=transient, images_enabled=self.images, **context)
+        self.folder = self.report.workdir / self.run
         self.worker.start()
         self.emit("start", version=__version__, images_enabled=self.images, **context)
 
@@ -155,6 +160,7 @@ class Trace:
         timings: dict[str, deque[float]] = defaultdict(lambda: deque(maxlen=2048))
         images: deque[Path] = deque()
         last = monotonic()
+        persist = self.report is None or self.report.workdir == self.report.output
 
         def summary() -> None:
             metrics = {}
@@ -166,21 +172,19 @@ class Trace:
                     "p95": values[ceil(len(values) * 0.95) - 1],
                     "max": values[-1],
                 }
-            tmp = self.folder / "summary.tmp"
-            tmp.write_text(
-                json.dumps(
-                    {
-                        "run": self.run,
-                        "outcome": self.outcome,
-                        "counts": counts,
-                        "dropped": self.dropped,
-                        "metrics_ms": metrics,
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-            tmp.replace(self.folder / "summary.json")
+            report = {
+                "run": self.run,
+                "outcome": self.outcome,
+                "counts": dict(counts),
+                "dropped": self.dropped,
+                "metrics_ms": metrics,
+            }
+            if self.report is not None:
+                self.report.record({"event": "capture_summary", **report})
+            if persist:
+                tmp = self.folder / "summary.tmp"
+                tmp.write_text(json.dumps(report, indent=2), encoding="utf-8")
+                tmp.replace(self.folder / "summary.json")
 
         while True:
             try:
@@ -209,8 +213,8 @@ class Trace:
                     and isinstance(value, (float, int))
                 ):
                     timings[f"{event}.{key[:-3]}"].append(value)
+            files: dict[str, str] = {}
             if shots:
-                files = {}
                 saved: dict[int, str] = {}
                 for label, snapshot in shots.items():
                     if snapshot.frame in saved:
@@ -233,14 +237,23 @@ class Trace:
                 row["images"] = files
             due = monotonic() - last >= 5
             if event not in {"frame", "no_frame"} or due:
-                if events.exists() and events.stat().st_size > 4 * 1024 * 1024:
-                    events.replace(self.folder / "events.1.jsonl")
-                with events.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+                if self.report is not None:
+                    ticket_row = {**row, "images": {
+                        label: str(self.folder / name)
+                        for label, name in files.items()
+                    }}
+                    self.report.record(ticket_row)
+                if persist:
+                    if events.exists() and events.stat().st_size > 4 * 1024 * 1024:
+                        events.replace(self.folder / "events.1.jsonl")
+                    with events.open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
             if due or event in {"start", "stop", "error"}:
                 summary()
                 last = monotonic()
             if event == "stop":
+                if self.report is not None:
+                    self.report.finish()
                 return
 
 

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 
-def prepare_campaign_draft(archive: Path, body: str) -> None:
+def prepare_draft(archive: Path, body: str) -> None:
     if sys.platform != "win32":
         raise OSError("Tính năng chuẩn bị bài nháp Discord cần Windows.")
     if not archive.is_file():
@@ -34,6 +34,9 @@ def prepare_campaign_draft(archive: Path, body: str) -> None:
         raise OSError("Hết thời gian chuẩn bị bản nháp trong Discord Desktop.") from error
     if result.returncode or result.stdout.strip() != "OK":
         raise OSError(result.stdout.strip() or "Không chuẩn bị được bản nháp Discord Desktop.")
+
+
+prepare_campaign_draft = prepare_draft
 
 
 _PREPARE_DRAFT = r"""

@@ -11,6 +11,7 @@ from typing import Literal
 import numpy as np
 from gametool.core import Frame
 from gametool.desktop.adapters import AdbDeviceOffline, AdbFrameSource
+from gametool.desktop.ticket import SessionReport
 from gametool.desktop.windows import WgcSource
 from gametool.features.campaign.metrics import measure
 
@@ -26,8 +27,9 @@ class CaptureObservation:
 
 
 class CampaignCapture:
-    def __init__(self, source: WgcSource | AdbFrameSource):
+    def __init__(self, source: WgcSource | AdbFrameSource, report: SessionReport | None = None):
         self.source = source
+        self.report = report
         self.misses = 0
         self.adb_seconds = 0.4
         self.last_timestamp = 0.0
@@ -117,4 +119,10 @@ class CampaignCapture:
         if bad or frame is None:
             return None
         self.last_timestamp = frame.timestamp
+        if self.report is not None:
+            self.report.observe(
+                frame.image, self.last_backend, frame_index=frame.index, input_ready=input_ready,
+                capture_ms=round(elapsed * 1000, 2), age_ms=round(age * 1000, 2) if age else None,
+                raw_size=[source.raw_width, source.raw_height],
+            )
         return CaptureObservation(frame, input_ready)

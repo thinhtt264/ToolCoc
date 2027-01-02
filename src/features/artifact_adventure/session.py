@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import traceback
 from collections.abc import Callable
+from dataclasses import asdict
 from typing import Any
 
 from gametool.desktop.adapters import AdbClient, AdbFrameSource
@@ -16,6 +17,7 @@ from gametool.desktop.session import (
     run_session,
     wait_for_start,
 )
+from gametool.desktop.ticket import SessionReport
 from gametool.features.artifact_adventure.compile import compile_runner
 from gametool.features.artifact_adventure.engine import Runner
 from gametool.updater import AssetsInstaller, JsonStateStore
@@ -26,15 +28,22 @@ def run_session_worker(
     publish: Callable[[dict[str, Any]], None],
     assets_installer: AssetsInstaller,
     update_state: JsonStateStore,
+    report: SessionReport | None = None,
 ) -> None:
-    output = data_root() / "output"
+    if report is None:
+        report = SessionReport.for_module(data_root(), "artifact_adventure")
+        report.begin()
+    output = report.workdir
+    persist = output == report.output
 
     def emit(event: dict[str, Any]) -> None:
-        publish_worker_event(publish, output, event)
+        report.record(event)
+        publish_worker_event(publish, output, event, persist=persist)
 
     try:
         adb_path, serial, title = discover_ldplayer()
         emit({"event": "device", "title": title, "serial": serial})
+        report.record({"event": "settings", **asdict(control.settings())})
         adb = AdbClient(str(adb_path), serial)
         density = adb.display_density()
         source = AdbFrameSource(adb)
@@ -69,19 +78,26 @@ def run_session_worker(
                 emit,
                 output,
                 density,
+                report=report,
             ),
-            lambda: wait_for_start(source, make_runner, control, density=density),
+            lambda: wait_for_start(
+                source, make_runner, control, density=density, output=output, report=report
+            ),
             control,
             emit,
         )
     except DisplayConfigurationError as error:
+        report.record(error.event(), error)
         publish(error.event())
     except Exception as error:  # noqa: BLE001 - surface worker failures in the GUI
+        report.record({"event": "error", "reason": str(error)}, error)
         publish_worker_event(
             publish,
             output,
             {"event": "error", "reason": str(error), "traceback": traceback.format_exc()},
             error,
+            persist=persist,
         )
     finally:
+        report.finish()
         publish({"event": "worker_done"})

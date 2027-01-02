@@ -351,12 +351,11 @@ def test_hint_is_ephemeral_pid_scoped_and_does_not_log_payload(tmp_path):
             metrics.record("drag", attempt=1)
         assert metrics.path.read_bytes() == previous
         assert metrics.finish() and metrics.finish()
-        assert len(list(tmp_path.glob("*.jsonl"))) == 2
-        assert metrics.path.with_suffix(".1.jsonl").read_bytes() == previous
-        assert b"truncated" in metrics.path.read_bytes()
-        for path in tmp_path.glob("*.jsonl"):
-            assert path.stat().st_size <= 500
-            assert len({json.loads(row)["run"] for row in path.read_text().splitlines()}) == 1
+        assert list(tmp_path.glob("*.jsonl")) == [metrics.path]
+        current = metrics.path.read_bytes()
+        assert current != previous and len(current) <= 500
+        assert b"truncated" in current
+        assert {json.loads(row)["run"] for row in current.splitlines()} == {metrics.run}
     finally:
         active_metrics.reset(token)
 
@@ -455,6 +454,7 @@ def test_monitor_slow_disk_never_runs_on_gui_thread(tmp_path, monkeypatch):
         raise runner.DisplayConfigurationError("test")
 
     monkeypatch.setattr(Path, "open", slow_open)
+    monkeypatch.setattr(session, "data_root", lambda: tmp_path)
     monkeypatch.setattr(session, "discover_ldplayer", lambda: (tmp_path / "adb", "test", "test"))
     monkeypatch.setattr(
         session,

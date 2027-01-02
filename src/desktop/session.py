@@ -19,6 +19,7 @@ import cv2
 from gametool.core import Frame, InputController, Point, TextInputController, ZoomInputController
 from gametool.desktop.adapters import AdbClient
 from gametool.desktop.capture_diagnostics import CaptureMonitor, CaptureTrace
+from gametool.desktop.ticket import SessionReport
 from gametool.display_profiles import DISPLAY_PROFILES, DisplayProfile
 from gametool.features.artifact_adventure.engine import Runner
 from gametool.features.fishing.runner import FishingRunner
@@ -234,17 +235,18 @@ def clear_output(output: Path) -> None:
 
 
 def write_log_event(
-    output: Path, event: dict[str, Any], exception: Exception | None = None
+    output: Path, event: dict[str, Any], exception: Exception | None = None, *, persist: bool = True
 ) -> None:
-    output.mkdir(parents=True, exist_ok=True)
-    filename = (
-        "errors.jsonl"
-        if event["event"] in ("error", "pause", "retry", "retry_exhausted", "assets_rollback")
-        else "events.jsonl"
-    )
-    with (output / filename).open("a", encoding="utf-8") as log:
-        log.write(json.dumps(event, ensure_ascii=False) + "\n")
     kind = event["event"]
+    if persist:
+        output.mkdir(parents=True, exist_ok=True)
+        filename = (
+            "errors.jsonl"
+            if kind in ("error", "pause", "retry", "retry_exhausted", "assets_rollback")
+            else "events.jsonl"
+        )
+        with (output / filename).open("a", encoding="utf-8") as log:
+            log.write(json.dumps(event, ensure_ascii=False) + "\n")
     if kind in (
         "error",
         "pause",
@@ -264,10 +266,12 @@ def publish_worker_event(
     output: Path,
     event: dict[str, Any],
     exception: Exception | None = None,
+    *,
+    persist: bool = True,
 ) -> None:
     if event["event"] in ("error", "retry", "retry_exhausted", "assets_rollback"):
         try:
-            write_log_event(output, event, exception)
+            write_log_event(output, event, exception, persist=persist)
         except OSError as error:
             publish({"event": "error", "reason": f"Could not save log: {error}"})
     publish(event)
@@ -566,9 +570,11 @@ def run_session(
     density: int,
     framebuffer_size: tuple[int, int] | None = None,
     manage_source: bool = True,
+    report: SessionReport | None = None,
 ) -> str:
-    trace = CaptureTrace(output)
+    trace = CaptureTrace(output, report=report)
     monitor = CaptureMonitor(trace)
+    persist = report is None or report.workdir == report.output
     runner: Runner | None = None
 
     def next_frame() -> Frame | None:
@@ -614,7 +620,7 @@ def run_session(
                 monitor.record_event(event)
                 if event["event"] == "pause":
                     continue
-                write_log_event(output, event)
+                write_log_event(output, event, persist=persist)
                 emit(event)
             if runner.paused_reason:
                 screenshot = output / time.strftime("paused_%Y%m%d_%H%M%S.png")
@@ -626,7 +632,7 @@ def run_session(
                     "frame": str(screenshot),
                     "trace": str(trace_path),
                 }
-                write_log_event(output, event)
+                write_log_event(output, event, persist=persist)
                 emit(event)
                 if isinstance(runner, FishingRunner) and runner.paused_reason.startswith("fishing "):
                     return "fishing_error"
@@ -657,7 +663,7 @@ def run_session(
                     "reason": str(error),
                     "trace": str(trace_path),
                 }
-                write_log_event(output, event)
+                write_log_event(output, event, persist=persist)
                 emit(event)
             except OSError:
                 pass
@@ -677,8 +683,10 @@ def wait_for_start(
     emit: Callable[[dict[str, Any]], None] | None = None,
     manage_source: bool = True,
     density: int | None = None,
+    report: SessionReport | None = None,
 ) -> bool:
-    trace = CaptureTrace(output) if output is not None else None
+    trace = CaptureTrace(output, report=report) if output is not None else None
+    persist = report is None or report.workdir == report.output
     if manage_source:
         source.start()
     try:
@@ -713,7 +721,7 @@ def wait_for_start(
                     if trace is not None:
                         trace.add_event(event)
                     if output is not None:
-                        write_log_event(output, event)
+                        write_log_event(output, event, persist=persist)
                     if emit is not None:
                         emit(event)
             if time.monotonic() >= deadline:
@@ -723,6 +731,10 @@ def wait_for_start(
                     if not cv2.imwrite(str(screenshot), frame.image):
                         raise OSError(f"Could not save screenshot: {screenshot}")
                     trace_path = trace.save("start timeout", runner) if trace is not None else None
+                    if report is not None:
+                        report.record({
+                            "event": "start_timeout", "frame": str(screenshot), "trace": str(trace_path)
+                        })
                     raise RuntimeError(
                         f"LDPlayer did not return to module start; start timeout frame: {screenshot}; "
                         f"trace: {trace_path}"

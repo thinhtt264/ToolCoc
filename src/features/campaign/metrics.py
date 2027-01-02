@@ -9,6 +9,8 @@ from collections import Counter, deque
 from contextvars import ContextVar
 from pathlib import Path
 
+from gametool.desktop.ticket import SessionReport
+
 
 class CampaignMetrics:
     def __init__(self, output: Path, limit: int = 4 * 1024 * 1024):
@@ -24,6 +26,7 @@ class CampaignMetrics:
         self._counts: Counter[str] = Counter()
         self._finished = False
         self.outcome = "completed"
+        self.report: SessionReport | None = None
 
     def record(self, phase: str, **fields: object) -> None:
         if self._finished:
@@ -50,6 +53,12 @@ class CampaignMetrics:
             self._dropped += 1
         self._rows.append(data)
         self._size += len(data)
+        if self.report is not None and phase in {
+            "formation", "deployment", "recall", "drag", "confirmation", "retry",
+            "filter_recovery", "wrong_family", "wrong_slot", "rescan", "capture_restart",
+            "capture_window", "battle_start", "transition_recheck", "run_end",
+        }:
+            self.report.record({"event": "campaign_measure", **row})
 
     def finish(self) -> bool:
         """Publish the session once, even when it had no deployments or ended early."""
@@ -64,13 +73,15 @@ class CampaignMetrics:
         # Include evictions caused by the final record itself.
         if self._dropped:
             self.record("truncated", dropped_at_least=self._dropped)
+        if self.report is not None and self.report.workdir != self.report.output:
+            self._rows.clear()
+            self._finished = True
+            return True
         temporary = self.path.with_name(f".{self.run}.tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with temporary.open("wb") as stream:
                 stream.writelines(self._rows)
-            if self.path.exists():
-                self.path.replace(self.path.with_suffix(".1.jsonl"))
             temporary.replace(self.path)
         except OSError:
             return False

@@ -20,6 +20,7 @@ from gametool.desktop.session import (
     select_ldplayer_window,
     write_log_event,
 )
+from gametool.desktop.ticket import SessionReport
 from gametool.desktop.window_binding import PinnedViewport
 from gametool.desktop.windows import (
     PostMessageInput,
@@ -38,8 +39,12 @@ SESSION_RETRY_DELAY_MS = 1000
 
 def run_session_worker(
     control: DesktopControl, publish: Callable[[dict[str, Any]], None], *, progress: RallyProgress | None = None,
+    report: SessionReport | None = None,
 ) -> None:
-    output = data_root() / "rally/output"
+    if report is None:
+        report = SessionReport.for_module(data_root(), "rally")
+        report.begin()
+    output = report.workdir
     stop = control.stop_event
     if progress is None:
         progress = RallyProgress()
@@ -49,7 +54,7 @@ def run_session_worker(
     try:
         while not stop.is_set():
             joined_before = progress.joined
-            failure = _run_session(control, publish, output, progress)
+            failure = _run_session(control, publish, output, progress, report)
             if failure is None or stop.is_set():
                 break
             if progress.joined > joined_before:
@@ -61,11 +66,13 @@ def run_session_worker(
                 "event": "retry", "attempt": retries, "max": 2,
                 "delay_ms": SESSION_RETRY_DELAY_MS, "reason": failure,
             }
-            publish_worker_event(publish, output, event)
+            report.record(event)
+            publish_worker_event(publish, output, event, persist=output == report.output)
             if stop.wait(SESSION_RETRY_DELAY_MS / 1000):
                 publish({"event": "stopped"})
                 break
     finally:
+        report.finish()
         publish({"event": "worker_done"})
 
 
@@ -74,10 +81,12 @@ def _run_session(
     publish: Callable[[dict[str, Any]], None],
     output: Path,
     progress: RallyProgress,
+    report: SessionReport,
 ) -> str | None:
     stop = control.stop_event
     run_id = uuid4().hex
-    trace = CaptureTrace(output, max_frames=3)
+    persist = output == report.output
+    trace = CaptureTrace(output, max_frames=3, report=report)
     source: WgcSource | None = None
     vision: RallyVision | None = None
 
@@ -97,13 +106,17 @@ def _run_session(
         return context
 
     def capture_changed() -> None:
-        write_log_event(output, {"event": "rally_capture_change", **log_context()})
+        event = {"event": "rally_capture_change", **log_context()}
+        report.record(event)
+        write_log_event(output, event, persist=persist)
 
     def adb_retry(error: AdbDeviceOffline, attempt: int) -> None:
-        write_log_event(output, {
+        event = {
             "event": "rally_adb_retry", "reason": str(error), "operation": error.operation,
             "attempt": attempt, **log_context(),
-        })
+        }
+        report.record(event)
+        write_log_event(output, event, persist=persist)
 
     def record_frame(frame: Frame, capture_ms: float) -> None:
         trace.record(frame, source, capture_ms)
@@ -137,7 +150,9 @@ def _run_session(
         evidence = {}
         if event.kind in ("paused", "join_failed", "unconfirmed"):
             evidence = failure_trace(event.message)
-        write_log_event(output, {**payload, **log_context(), **evidence})
+        event_data = {**payload, **log_context(), **evidence}
+        report.record(event_data)
+        write_log_event(output, event_data, persist=persist)
         publish(payload)
 
     try:
@@ -160,6 +175,7 @@ def _run_session(
             stop,
         )
         vision = RallyVision(resource_root() / "assets")
+        report.record({"event": "device", **log_context()})
         publish({"event": "device", "title": title, "serial": serial})
         try:
             source.start()
@@ -174,9 +190,11 @@ def _run_session(
         details = {**log_context(), **failure_trace(str(error))}
         if isinstance(error, AdbDeviceOffline):
             details["operation"] = error.operation
+        report.record({**payload, **details}, error)
         publish_worker_event(
             lambda event: publish(payload if event.get("run_id") == run_id else event),
             output, {**payload, **details}, error,
+            persist=persist,
         )
         return str(error)
     # A deliberate pause must not replay input by launching another runner.

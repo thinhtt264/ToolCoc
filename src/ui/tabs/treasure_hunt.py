@@ -11,6 +11,7 @@ from time import monotonic
 from tkinter import ttk
 
 from gametool.desktop.session import LdWindow, data_root, pin_ldplayer
+from gametool.desktop.ticket import SessionReport
 from gametool.features.treasure_hunt.assistant import Assistant
 from gametool.features.treasure_hunt.session import open_source, track
 from gametool.features.treasure_hunt.solver import Result, solve
@@ -24,6 +25,7 @@ def build(
     get_target: Callable[[], LdWindow | None] = lambda: None,
     on_tracking_changed: Callable[[], None] = lambda: None,
     can_start: Callable[[], bool] = lambda: True,
+    on_report: Callable[[SessionReport], None] | None = None,
 ) -> tuple[Callable[[], bool], ttk.Button, Callable[[], None], Callable[[], bool]]:
     controls = ttk.Frame(tab)
     controls.pack(fill="x")
@@ -585,7 +587,11 @@ def build(
             drained = executor.submit(lambda: None)
 
     def idle() -> bool:
-        return (capture is None or not capture.is_alive()) and (drained is None or drained.done())
+        return (
+            (capture is None or not capture.is_alive())
+            and (drained is None or drained.done())
+            and not assistant.trace.worker.is_alive()
+        )
 
     def toggle_tracking() -> None:
         nonlocal capture, stop, events, active, poll_id, assistant, calculation, revision
@@ -597,7 +603,7 @@ def build(
         if sys.platform != "win32":
             status.configure(text="Theo dõi WGC cần Windows và LDPlayer.")
             return
-        if capture is not None and capture.is_alive():
+        if not idle():
             status.configure(text="Đang đóng phiên ghi hình trước…")
             return
         stage = STAGES[stage_index()]
@@ -612,11 +618,14 @@ def build(
         selected = get_target()
         trace = Trace(
             data_root() / "treasure_hunt" / "output",
+            transient=True,
             backend="wgc",
             stage=stage_picker.get(),
             pid=selected.pid if selected else None,
             hwnd=selected.hwnd if selected else None,
         )
+        if on_report is not None and trace.report is not None:
+            on_report(trace.report)
         assistant = Assistant(data_root(), trace)
         calculation = Calculation(trace, 0, None, 0.0, False)
         revision = ""
