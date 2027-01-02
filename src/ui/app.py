@@ -32,6 +32,7 @@ from gametool.features.artifact_adventure import session as artifact_adventure_s
 from gametool.features.campaign.runner import run_campaign
 from gametool.features.campaign.runtime import CampaignRuntimeCache
 from gametool.features.campaign.selection import CampaignFormationSelection
+from gametool.features.campaign.ticket import CampaignReport
 from gametool.features.fishing import session as fishing_session
 from gametool.features.rally import session as rally_session
 from gametool.features.rally.runner import RallyProgress
@@ -64,6 +65,8 @@ class GameToolWindow:
     _update_lock: UpdateLock | None = None
     _donate_cat_image: tk.PhotoImage
     _donate_qr_image: tk.PhotoImage
+    _campaign_report: CampaignReport | None = None
+    campaign_ticket_button: ttk.Button
 
     _start_checked_worker = session.start_checked_worker
     _starts_blocked = session.starts_blocked
@@ -532,6 +535,8 @@ class GameToolWindow:
         if self.worker is not None:
             return
         self._campaign_pinball_run = self.campaign_return_to_pinball.get()
+        self._campaign_report = CampaignReport(data_root() / "campaign/output")
+        self._campaign_report.record({"event": "start"})
         self.active_module = "campaign"
         self.campaign_control.stop_event.clear()
         self._campaign_wait_notice_logged = False
@@ -682,6 +687,7 @@ class GameToolWindow:
             return_to_pinball=getattr(self, "_campaign_pinball_run", False),
             device=device,
             output=output,
+            report=self._campaign_report if output is None else None,
         )
 
     def close(self) -> None:

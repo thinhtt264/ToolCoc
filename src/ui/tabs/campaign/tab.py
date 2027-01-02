@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from functools import partial
+from threading import Thread
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING, Any
 
-from gametool.desktop.session import CampaignSettings, save_settings
+import cv2
+from gametool.desktop.discord_draft import prepare_campaign_draft
+from gametool.desktop.session import CampaignSettings, data_root, save_settings
+from gametool.features.campaign.ticket import CampaignReport
 
 if TYPE_CHECKING:
     from gametool.ui.app import GameToolWindow
@@ -59,6 +64,11 @@ def build(self: GameToolWindow, campaign_tab: ttk.Frame) -> None:
         takefocus=True,
     )
     self.campaign_pinball_button.pack(side="left", padx=4)
+    if sys.platform == "win32":
+        self.campaign_ticket_button = ttk.Button(
+            campaign_options, text="Gửi báo lỗi", command=partial(_prepare_ticket, self)
+        )
+        self.campaign_ticket_button.pack(side="right", padx=(8, 0))
     self.campaign_status_var = tk.StringVar(value="Sẵn sàng. Mở trang chủ Chiến dịch.")
     ttk.Label(
         campaign_tab, textvariable=self.campaign_status_var, style="Status.TLabel", padding=(10, 4)
@@ -226,8 +236,38 @@ def _change_variant(self: GameToolWindow, step: int) -> None:
     self.campaign_status_var.set(f"Đã chọn đội {variant + 1} cho màn {code}. Bấm Start để dùng.")
 
 
+def _prepare_ticket(self: GameToolWindow) -> None:
+    self.campaign_ticket_button.configure(state="disabled", text="Đang chuẩn bị…")
+    report = self._campaign_report or CampaignReport(data_root() / "campaign/output")
+
+    def prepare() -> None:
+        archive = None
+        try:
+            archive, body = report.package()
+            prepare_campaign_draft(archive, body)
+        except (OSError, ValueError, cv2.error) as error:
+            self.messages.put(
+                {"event": "campaign_ticket_failed", "reason": str(error), "archive": archive}
+            )
+        else:
+            self.messages.put({"event": "campaign_ticket_ready"})
+
+    Thread(target=prepare, name="campaign-ticket", daemon=True).start()
+
+
 def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
     match event["event"]:
+        case "campaign_ticket_ready":
+            self.campaign_ticket_button.configure(state="normal", text="Gửi báo lỗi")
+            self.append_log(
+                "Báo lỗi", "Đã gắn ZIP. Nhập tiêu đề và bấm Đăng trong Discord.", module="campaign"
+            )
+        case "campaign_ticket_failed":
+            self.campaign_ticket_button.configure(state="normal", text="Gửi báo lỗi")
+            detail = event["reason"]
+            if event["archive"] is not None:
+                detail += f"\n\nGói ZIP đã được lưu ở {event['archive']}"
+            messagebox.showwarning("Chưa chuẩn bị được bài nháp Discord", detail, parent=self.root)
         case "campaign_monitor":
             return True
         case "campaign_runtime_ready":

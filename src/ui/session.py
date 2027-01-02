@@ -92,10 +92,14 @@ def start_checked_worker(
         return
     module = getattr(self, "active_module", None)
     selected = getattr(self, "ldplayer_target", None)
+    report = getattr(self, "_campaign_report", None) if module == "campaign" else None
 
     def finish_preflight(outcome: str) -> None:
         if module == "campaign":
             metrics = CampaignMetrics(data_root() / "campaign/output")
+            if report is not None:
+                metrics.run = report.run
+                report.prune()
             metrics.outcome = outcome
             self.messages.put(
                 {"event": "campaign_monitor", "saved": metrics.finish(), "run": metrics.run}
@@ -108,11 +112,14 @@ def start_checked_worker(
             adb = AdbClient(str(adb_path), serial)
             checked_framebuffer(adb, adb.display_density())
         except Exception as error:  # noqa: BLE001 - show failed preflight in the GUI
-            self.messages.put(
+            event = (
                 error.event()
                 if isinstance(error, DisplayConfigurationError)
                 else {"event": "preflight_error", "reason": str(error)}
             )
+            if report is not None:
+                report.record(event, error)
+            self.messages.put(event)
             finish_preflight("preflight_error")
             return
         if stop_event.is_set() or starts_blocked(self):

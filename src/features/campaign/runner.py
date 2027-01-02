@@ -57,6 +57,7 @@ from gametool.features.campaign.retry import (
 )
 from gametool.features.campaign.runtime import CampaignRuntimeCache
 from gametool.features.campaign.selection import CampaignFormationSelection
+from gametool.features.campaign.ticket import REPORT_PRUNE_INTERVAL_S, CampaignReport
 from gametool.features.campaign.transitions import TransitionHints, TransitionTap, game_build
 
 
@@ -70,12 +71,18 @@ def run_campaign(
     device: tuple[Path, str, str] | None = None,
     output: Path | None = None,
     retry_after_error: bool = True,
+    report: CampaignReport | None = None,
     _metrics: CampaignMetrics | None = None,
     _tracker: CampaignLossTracker | None = None,
     _pinball: PinballSession | None = None,
 ) -> None:
     output = output or data_root() / "campaign/output"
+    report = report or CampaignReport(output)
     metrics = _metrics or CampaignMetrics(output)
+    if _metrics is None:
+        metrics.run = report.run
+        report.prune()
+    next_prune = time.monotonic() + REPORT_PRUNE_INTERVAL_S
     token = active_metrics.set(metrics)
     runtime = None
     loss_tracker = _tracker
@@ -85,14 +92,19 @@ def run_campaign(
     frame_log: CampaignFrameLog | None = None
 
     def emit(event: dict[str, Any], exception: Exception | None = None) -> None:
+        nonlocal next_prune
         name = event["event"]
         measure("action", name=name)
+        report.record({"stage": metrics.stage, **event}, exception)
         if pinball and hints and (exception is not None or name.endswith("_timeout")):
             hints.poll(force=True)
             event = {**event, "logcat": hints.popup_diagnostics()}
         if name.startswith("campaign_"):
             write_log_event(output, event, exception)
         publish_worker_event(publish, output, event, exception)
+        if event.get("diagnosis") or time.monotonic() >= next_prune:
+            report.prune()
+            next_prune = time.monotonic() + REPORT_PRUNE_INTERVAL_S
 
     try:
         adb_path, serial, title = device or discover_ldplayer()
@@ -747,7 +759,9 @@ def run_campaign(
             source.stop()
     except DisplayConfigurationError as error:
         metrics.outcome = "preflight_error"
-        publish(error.event())
+        event = error.event()
+        report.record(event, error)
+        publish(event)
     except Exception as error:  # noqa: BLE001 - surface worker failures in the GUI
         if isinstance(error, DirectDeploymentError):
             last_frame = error.frame
@@ -826,6 +840,7 @@ def run_campaign(
                 device=device,
                 output=output,
                 retry_after_error=False,
+                report=report,
                 _metrics=metrics,
                 _tracker=loss_tracker,
             )
@@ -852,5 +867,6 @@ def run_campaign(
             if control.stop_event.is_set():
                 metrics.outcome = "stopped"
             saved = metrics.finish()
+            report.prune()
             publish({"event": "campaign_monitor", "saved": saved, "run": metrics.run})
             publish({"event": "worker_done"})
