@@ -22,15 +22,15 @@ if (import.meta.main) {
   const tag = versionTag(version);
   const expectedRelease = releaseTag(version, sha);
 
-  const latest = Bun.spawnSync(["gh", "release", "view", "--json", "tagName,targetCommitish"], {
+  const published = Bun.spawnSync(["gh", "release", "view", expectedRelease, "--json", "tagName,targetCommitish"], {
     cwd: root,
     stdout: "pipe",
     stderr: "pipe",
   });
-  if (latest.exitCode !== 0) throw new Error(new TextDecoder().decode(latest.stderr));
-  const release = JSON.parse(new TextDecoder().decode(latest.stdout));
+  if (published.exitCode !== 0) throw new Error(new TextDecoder().decode(published.stderr));
+  const release = JSON.parse(new TextDecoder().decode(published.stdout));
   if (release.tagName !== expectedRelease || release.targetCommitish !== sha) {
-    throw new Error(`Latest GitHub Release does not match ${expectedRelease} at ${sha}`);
+    throw new Error(`GitHub Release does not match ${expectedRelease} at ${sha}`);
   }
 
   const current = Bun.spawnSync([

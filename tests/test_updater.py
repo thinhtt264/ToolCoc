@@ -160,6 +160,76 @@ def test_cli_poll_only_checks_when_due_and_reports_migration(tmp_path, monkeypat
     assert len(calls) == 1
 
 
+def test_v2_policy_can_be_changed_without_switching_the_legacy_channel(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from manage_migration import change_policy
+
+    key = Ed25519PrivateKey.generate()
+    keys = [key.public_key().public_bytes_raw()]
+    raw = signed_manifest(key)
+    invite = "https://discord.gg/test"
+    with pytest.raises(ManifestError):
+        change_policy(raw, keys, key, "3.0.0", invite)
+    enabled = change_policy(raw, keys, key, "3.0.0", invite, major=2)
+    assert parse_manifest(enabled, keys, 3, "2.1.0").migration.target_version == "3.0.0"
+    restored = change_policy(enabled, keys, key, None, "", major=2)
+    assert parse_manifest(restored, keys, 4, "2.1.0").migration is None
+
+
+def test_v2_startup_ignores_legacy_migration_and_keeps_separate_signed_cache(tmp_path, monkeypatch):
+    from gametool.updater import startup
+
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(startup, "PUBLIC_KEYS", [key.public_key().public_bytes_raw()])
+    monkeypatch.setattr(startup, "__version__", "2.0.0")
+    monkeypatch.setattr(startup, "data_root", lambda: tmp_path)
+    legacy = JsonStateStore(tmp_path / "state.json")
+    legacy.update(max_sequence=9999, cached_manifest="legacy")
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return signed_manifest(key)
+
+    monkeypatch.setattr(startup, "fetch_manifest", fetch)
+    assert startup.run_startup_gate()
+    assert calls == ["https://toolcoc.firebaseapp.com/v2/version.json"]
+    assert legacy.read()["max_sequence"] == 9999
+    assert JsonStateStore(tmp_path / "v2/state.json").read()["max_sequence"] == 2
+
+
+@pytest.mark.parametrize("major", [1, 2])
+def test_hosting_deploy_keeps_the_other_signed_channel(tmp_path, monkeypatch, major):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from hosting import stage_manifests
+
+    key = Ed25519PrivateKey.generate()
+    keys = [key.public_key().public_bytes_raw()]
+    release = json.loads(signed_manifest(key))
+    release["app"].update(latest_version="1.4.0", min_supported_version="1.4.0")
+    release["assets"]["requires_app"] = "1.4.0"
+    legacy = signed_manifest(
+        key, app=release["app"], assets=release["assets"],
+        migration={"target_version": "2.0.0", "discord_url": "https://discord.gg/test"},
+    )
+    current = signed_manifest(key)
+    manifests = {1: legacy, 2: current}
+    seen = []
+
+    def fetch(url):
+        seen.append(url)
+        return manifests[3 - major]
+
+    stage_manifests(tmp_path, major, manifests[major], keys, fetch)
+    assert seen == ["https://toolcoc.firebaseapp.com/" + ("v2/" if major == 1 else "") + "version.json"]
+    assert (tmp_path / "version.json").read_bytes() == legacy
+    assert (tmp_path / "v2/version.json").read_bytes() == current
+    with pytest.raises(ManifestError):
+        stage_manifests(tmp_path, major, manifests[major], keys, lambda _: manifests[major])
+    with pytest.raises(ManifestError):
+        stage_manifests(tmp_path, major, manifests[major], keys, lambda _: b"tampered")
+
+
 def test_manifest_signature_sequence_and_version() -> None:
     key = Ed25519PrivateKey.generate()
     public = key.public_key().public_bytes_raw()

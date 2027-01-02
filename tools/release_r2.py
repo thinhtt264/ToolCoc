@@ -7,6 +7,7 @@ import os
 import re
 from typing import Any
 
+from gametool.updater.channels import channel_prefix
 from packaging.version import Version
 
 RELEASE_PREFIX_PATTERN = re.compile(r"releases/v([0-9]+\.[0-9]+\.[0-9]+)/")
@@ -27,13 +28,16 @@ def r2_client() -> Any:
 
 
 def prune_release_versions(client: Any, published_version: str) -> None:
-    published_prefix = f"releases/v{published_version}/"
+    channel = channel_prefix(Version(published_version).major)
+    published_prefix = f"{channel}releases/v{published_version}/"
     paginator = client.get_paginator("list_objects_v2")
     versions: dict[str, Version] = {}
-    for page in paginator.paginate(Bucket="toolcoc", Prefix="releases/", Delimiter="/"):
+    for page in paginator.paginate(Bucket="toolcoc", Prefix=f"{channel}releases/", Delimiter="/"):
         for entry in page.get("CommonPrefixes", []):
             prefix = entry["Prefix"]
-            if match := RELEASE_PREFIX_PATTERN.fullmatch(prefix):
+            if not prefix.startswith(channel):
+                continue
+            if match := RELEASE_PREFIX_PATTERN.fullmatch(prefix.removeprefix(channel)):
                 versions[prefix] = Version(match[1])
 
     if published_prefix not in versions:

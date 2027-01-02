@@ -68,3 +68,22 @@ def test_prune_refuses_to_delete_if_published_version_is_missing() -> None:
         release_r2.prune_release_versions(client, "2.0.0")
 
     client.delete_object.assert_not_called()
+
+
+def test_prune_v2_never_lists_or_deletes_legacy_releases() -> None:
+    client = Mock()
+    pages = client.get_paginator.return_value.paginate
+    pages.side_effect = [
+        [{"CommonPrefixes": [
+            {"Prefix": f"v2/releases/v2.0.{patch}/"} for patch in range(6)
+        ] + [{"Prefix": "releases/v1.4.0/"}]}],
+        [{"Contents": [{"Key": "v2/releases/v2.0.0/GameToolUpdate.exe"}]}],
+    ]
+    release_r2.prune_release_versions(client, "2.0.5")
+    assert pages.call_args_list == [
+        call(Bucket="toolcoc", Prefix="v2/releases/", Delimiter="/"),
+        call(Bucket="toolcoc", Prefix="v2/releases/v2.0.0/"),
+    ]
+    client.delete_object.assert_called_once_with(
+        Bucket="toolcoc", Key="v2/releases/v2.0.0/GameToolUpdate.exe"
+    )

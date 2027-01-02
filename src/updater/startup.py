@@ -11,7 +11,9 @@ from typing import Any
 
 from gametool import __version__
 from gametool.desktop.session import data_root
+from packaging.version import Version
 
+from .channels import channel_root, manifest_url
 from .http import fetch_manifest
 from .manifest import Migration
 from .service import MIGRATION_CHECK_INTERVAL_S, UpdateService
@@ -86,8 +88,9 @@ def cli_migration_check() -> Callable[[], str | None]:
             reason = str(MigrationRequired(event["migration"]))
 
     service = UpdateService(
-        lambda: fetch_manifest("https://toolcoc.firebaseapp.com/version.json"),
-        PUBLIC_KEYS, JsonStateStore(data_root() / "state.json"), __version__, receive,
+        lambda: fetch_manifest(manifest_url(Version(__version__).major)),
+        PUBLIC_KEYS, JsonStateStore(channel_root(data_root(), __version__) / "state.json"),
+        __version__, receive,
     )
 
     def check() -> str | None:
@@ -111,9 +114,9 @@ def run_startup_gate() -> bool:
         while lock.active() and time.monotonic() < deadline:
             time.sleep(INSTALLER_POLL_INTERVAL_S)
     return check_startup(
-        lambda: fetch_manifest("https://toolcoc.firebaseapp.com/version.json"),
+        lambda: fetch_manifest(manifest_url(Version(__version__).major)),
         PUBLIC_KEYS,
-        JsonStateStore(data_root() / "state.json"),
+        JsonStateStore(channel_root(data_root(), __version__) / "state.json"),
         __version__,
         data_root(),
     )

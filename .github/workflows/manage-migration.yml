@@ -3,6 +3,13 @@ name: Manage Python Migration
 on:
   workflow_dispatch:
     inputs:
+      channel:
+        description: Installed versions affected by this policy
+        type: choice
+        required: true
+        options:
+          - '1.x'
+          - '2.x'
       mode:
         description: Open only the Discord handoff or restore normal startup
         type: choice
@@ -46,6 +53,7 @@ jobs:
       - name: Sign, deploy and verify the migration policy
         env:
           MIGRATION_MODE: ${{ inputs.mode }}
+          MIGRATION_CHANNEL: ${{ inputs.channel }}
           TARGET_VERSION: ${{ inputs.target_version }}
           DISCORD_INVITE: ${{ inputs.discord_invite }}
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase.json

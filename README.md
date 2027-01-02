@@ -500,16 +500,17 @@ Nếu chắc chắn chưa đăng, xóa ghi chú ẩn này rồi chạy lại wor
 
 ## Chuyển người dùng Windows sang bộ cài mới qua Discord
 
-Phát hành bản Python `1.4.0` có hỗ trợ chuyển đổi trước. Ở chế độ bình thường,
+GameTool hỗ trợ chuyển đổi từ bản Python `1.4.0`. Ở chế độ bình thường,
 GameTool vẫn chạy như cũ. Chỉ bật chuyển đổi khi đã thử cài bản mới và xác nhận
 người dùng có thể tải bộ cài qua [Discord](https://discord.gg/JvdbQy6zz).
 
 1. Vào **Actions → Manage Python Migration → Run workflow** trên `main`.
-2. Chọn `force_migration`, nhập phiên bản đích (ví dụ `2.0.0`) và URL mời
+2. Chọn kênh đang dùng (ví dụ `1.x`), `force_migration`, phiên bản đích (ví dụ `2.0.0`) và URL mời
    dạng `https://discord.gg/...`. Kiểm tra lại phiên bản và liên kết trước khi chạy.
 3. Workflow ký lại `version.json` trên Firebase, tăng `sequence` và đặt phiên bản
    tối thiểu bằng bản Python đang phát hành. Các bản cũ như `1.3.3` sẽ cài bản
-   Python này qua updater hiện có. Bộ cài Native được phân phối riêng trên Discord.
+   Python này qua updater hiện có. Để chuyển sang `2.x`, người dùng tải
+   `GameToolSetup.exe` và chạy bộ cài sau khi đóng ứng dụng.
 4. Để gỡ chặn, chạy lại với `normal`. Workflow khôi phục mức tối thiểu trước khi
    bật chuyển đổi. Người dùng mở lại ứng dụng khi có mạng để nhận cấu hình mới.
 
@@ -519,7 +520,12 @@ Nếu mất mạng, chính sách đã ký gần nhất vẫn có hiệu lực. M
 có thể tiếp tục dùng bản cũ đến khi kết nối lại.
 
 Workflow dùng chung khóa ký và tài khoản Firebase với **Deploy Signed Update**.
-Chỉ kênh Python `1.x` được ghi vào `/version.json`. Khi đang bật chuyển đổi,
-script phát hành chặn ghi đè chính sách. Native cần dùng endpoint cập nhật riêng.
+Kênh `1.x` dùng `/version.json`, `releases/` trên R2 và biến `MIN_SUPPORTED_VERSION`.
+Kênh `2.x` dùng `/v2/version.json`, `v2/releases/` và `MIN_SUPPORTED_VERSION_V2`
+(mặc định `2.0.0`). Trạng thái và dữ liệu cập nhật của bản 2.x nằm trong
+`%APPDATA%\GameTool\v2`. Cả hai bản dùng chung thư mục cài đặt và cài đặt cá nhân.
+Mỗi lần deploy phải giữ cả hai manifest đã ký. Chỉ kênh đang bật chuyển đổi
+mới bị chặn phát hành bản tiếp theo. Dùng workflow trên `main` để đổi chính sách,
+tránh chạy lại các workflow cũ chỉ triển khai một manifest.
 Biểu tượng Discord đóng gói trong `assets/discord.png` lấy từ
 [bộ nhận diện Discord](https://discord.com/branding).

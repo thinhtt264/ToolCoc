@@ -32,7 +32,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
 
-      - name: Confirm latest GitHub Release matches tag commit
+      - name: Confirm GitHub Release matches tag commit
         id: release
         shell: bash
         env:
@@ -40,13 +40,13 @@ jobs:
           VERSION_TAG: ${{ inputs.version_tag || github.ref_name }}
         run: |
           [[ "$VERSION_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # Older deploy scripts replace the whole Hosting site with only the 1.x manifest.
+          test -f tools/hosting.py
           version="${VERSION_TAG#v}"
           built_version="$(uv run python -c 'from gametool import __version__; print(__version__)')"
           test "$version" = "$built_version"
           commit="$(git rev-parse HEAD)"
           expected="v${version}-${commit:0:8}"
-          latest="$(gh release view --json tagName --jq .tagName)"
-          test "$latest" = "$expected"
           target="$(gh release view "$expected" --json targetCommitish --jq .targetCommitish)"
           test "$target" = "$commit"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -87,14 +87,20 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           MIN_SUPPORTED_VERSION: ${{ vars.MIN_SUPPORTED_VERSION }}
+          MIN_SUPPORTED_VERSION_V2: ${{ vars.MIN_SUPPORTED_VERSION_V2 }}
         run: |
           sequence="$(date +%s)"
+          case '${{ steps.release.outputs.version }}' in
+            1.*) minimum="${MIN_SUPPORTED_VERSION:-1.0.0}" ;;
+            2.*) minimum="${MIN_SUPPORTED_VERSION_V2:-2.0.0}" ;;
+            *) exit 1 ;;
+          esac
           uv run --extra release python tools/release.py \
             --private-key release-secrets/release-key.pem \
             --version '${{ steps.release.outputs.version }}' \
             --assets-version "$sequence" \
             --sequence "$sequence" \
-            --min-supported "${MIN_SUPPORTED_VERSION:-1.0.0}" \
+            --min-supported "$minimum" \
             --deploy
 
       - name: Verify published manifest

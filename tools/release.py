@@ -11,7 +11,6 @@ import os
 import subprocess
 import sys
 import time
-import urllib.request
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +19,11 @@ from urllib.error import HTTPError
 from botocore.exceptions import ClientError
 from cryptography.hazmat.primitives import serialization
 from gametool import __version__
-from gametool.updater.http import _open_https
+from gametool.updater.channels import channel_prefix, manifest_url
+from gametool.updater.http import _open_https, fetch_manifest
+from gametool.updater.manifest import parse_manifest
+from gametool.updater.trusted_keys import PUBLIC_KEYS
+from hosting import stage_manifests
 from packaging.version import Version
 from release_r2 import r2_client
 
@@ -66,25 +69,27 @@ def main() -> None:
         raise SystemExit("Invalid release versions or sequence")
     if args.version != __version__:
         raise SystemExit("--version must match gametool.__version__ embedded in the Windows build")
-    if Version(args.version).major != 1:
-        raise SystemExit("The Python update endpoint is reserved for 1.x installers")
+    major = Version(args.version).major
+    prefix = f"{channel_prefix(major)}releases/v{args.version}"
+    if Version(args.min_supported).major != major:
+        raise SystemExit("Minimum supported version must belong to the release channel")
     package_version = json.loads(Path("package.json").read_text())["version"]
     if args.version != package_version:
         raise SystemExit("Release version must match package.json")
     try:
-        with urllib.request.urlopen(
-            "https://toolcoc.firebaseapp.com/version.json", timeout=8
-        ) as response:
-            published = json.load(response)
+        raw = fetch_manifest(manifest_url(major))
     except HTTPError as error:
-        if error.code != 404:
+        if error.code != 404 or args.version != "2.0.0":
             raise
     else:
-        if published.get("migration"):
+        published = parse_manifest(raw, PUBLIC_KEYS, 0, "0.0.0")
+        if Version(published.app.latest_version).major != major:
+            raise SystemExit("Published release belongs to a different channel")
+        if published.migration or published.disabled:
             raise SystemExit("Restore normal mode before publishing another Python release")
-        if args.sequence <= int(published["sequence"]):
+        if args.sequence <= published.sequence:
             raise SystemExit("Release sequence must exceed published manifest")
-        if Version(args.version) < Version(published["app"]["latest_version"]):
+        if Version(args.version) < Version(published.app.latest_version):
             raise SystemExit("Cannot publish an older app version")
     client = r2_client()
     app_file = Path("dist/GameToolUpdate.exe")
@@ -98,14 +103,12 @@ def main() -> None:
             os.environ.get("RELEASE_KEY_PASSWORD") or getpass.getpass("Private key password: ")
         ).encode(),
     )
-    from gametool.updater.trusted_keys import PUBLIC_KEYS
-
     if key.public_key().public_bytes_raw() not in PUBLIC_KEYS:
         raise SystemExit("Private key does not match embedded public key")
     public = "https://pub-732846c85342468eb151e46b6250460e.r2.dev"
     objects = {
-        f"releases/v{args.version}/GameToolUpdate.exe": app_file,
-        f"releases/v{args.version}/assets-{args.assets_version}.zip": output,
+        f"{prefix}/GameToolUpdate.exe": app_file,
+        f"{prefix}/assets-{args.assets_version}.zip": output,
     }
     for name, path in objects.items():
         checksum = digest(path)[0]
@@ -143,7 +146,7 @@ def main() -> None:
         "app": {
             "latest_version": args.version,
             "min_supported_version": args.min_supported,
-            "url": f"{public}/releases/v{args.version}/GameToolUpdate.exe",
+            "url": f"{public}/{prefix}/GameToolUpdate.exe",
             "sha256": app_hash,
             "size": app_size,
             "notes": args.note,
@@ -151,7 +154,7 @@ def main() -> None:
         "assets": {
             "version": args.assets_version,
             "requires_app": args.version,
-            "url": f"{public}/releases/v{args.version}/assets-{args.assets_version}.zip",
+            "url": f"{public}/{prefix}/assets-{args.assets_version}.zip",
             "sha256": assets_hash,
             "size": assets_size,
         },
@@ -159,10 +162,9 @@ def main() -> None:
     }
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     body["signature"] = base64.b64encode(key.sign(canonical)).decode()
-    manifest = Path("firebase/public/version.json")
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Verified R2 objects and wrote {manifest}")
+    updated = (json.dumps(body, ensure_ascii=False, indent=2) + "\n").encode()
+    stage_manifests(Path("firebase/public"), major, updated, PUBLIC_KEYS)
+    print(f"Verified R2 objects and prepared {manifest_url(major)}")
     if args.deploy:
         subprocess.run(
             [

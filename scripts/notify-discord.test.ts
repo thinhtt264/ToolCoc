@@ -21,6 +21,11 @@ test("only a nonempty changelog for the package version is valid", () => {
   }
 });
 
+test("the first 2.x announcement points users to the standalone installer", () => {
+  const message = discordPayload("2.0.0", "Cập nhật", "https://example.org/release");
+  expect(message.embeds[0].footer.text).toContain("GameToolSetup.exe");
+});
+
 test("Discord shows Vietnamese notes, suppresses pings and links to the full release", () => {
   const message = discordPayload("1.3.3", "## Sửa lỗi\n- Thử Lại @everyone", "https://example.org/release");
   expect(message.allowed_mentions.parse).toEqual([]);

@@ -5,19 +5,26 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
-
-from packaging.version import Version
+from urllib.error import HTTPError
 
 from gametool import __version__
+from gametool.updater.channels import manifest_url
 from gametool.updater.http import download, fetch_manifest
 from gametool.updater.manifest import Manifest, ManifestError, parse_manifest, verify_file
 from gametool.updater.trusted_keys import PUBLIC_KEYS
+from packaging.version import Version
 
 
 def wait_for_published_manifest(expected_version: str) -> Manifest:
     expected = Version(expected_version)
     for attempt in range(30):
-        raw = fetch_manifest("https://toolcoc.firebaseapp.com/version.json")
+        try:
+            raw = fetch_manifest(manifest_url(expected.major))
+        except HTTPError as error:
+            if error.code != 404 or attempt == 29:
+                raise
+            time.sleep(3)
+            continue
         manifest = parse_manifest(raw, PUBLIC_KEYS, 0, "0.0.0")
         published = Version(manifest.app.latest_version)
         if published == expected:

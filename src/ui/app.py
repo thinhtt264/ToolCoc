@@ -47,12 +47,14 @@ from gametool.ui.widgets import (
     rounded_photo,
 )
 from gametool.updater import AssetsInstaller, JsonStateStore
+from gametool.updater.channels import channel_root, manifest_url
 from gametool.updater.http import fetch_manifest
 from gametool.updater.manifest import Migration
 from gametool.updater.service import UpdateService
 from gametool.updater.startup import MigrationRequired, UpdateInProgress, run_startup_gate
 from gametool.updater.trusted_keys import PUBLIC_KEYS
 from gametool.updater.windows_installer import UpdateLock
+from packaging.version import Version
 
 
 class GameToolWindow:
@@ -164,12 +166,13 @@ class GameToolWindow:
         self.worker: threading.Thread | None = None
         self.ldplayer_target: LdWindow | None = None
         self._clear_after_stop = False
-        self.update_state = JsonStateStore(data_root() / "state.json")
+        update_root = channel_root(data_root(), __version__)
+        self.update_state = JsonStateStore(update_root / "state.json")
         self._update_lock = UpdateLock(data_root())
-        self.assets_installer = AssetsInstaller(data_root() / "assets")
+        self.assets_installer = AssetsInstaller(update_root / "assets")
         self.update_state.update(assets_version=self.assets_installer.current_version())
         self.updates = UpdateService(
-            lambda: fetch_manifest("https://toolcoc.firebaseapp.com/version.json"),
+            lambda: fetch_manifest(manifest_url(Version(__version__).major)),
             PUBLIC_KEYS,
             self.update_state,
             __version__,

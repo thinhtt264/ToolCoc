@@ -11,19 +11,22 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from gametool.updater.channels import manifest_url
 from gametool.updater.http import fetch_manifest
 from gametool.updater.manifest import ManifestError, parse_manifest
 from gametool.updater.trusted_keys import PUBLIC_KEYS
+from hosting import stage_manifests
 from packaging.version import Version
 
 
 def change_policy(
-    raw: bytes, keys: list[bytes], key: Ed25519PrivateKey, target: str | None, invite: str
+    raw: bytes, keys: list[bytes], key: Ed25519PrivateKey, target: str | None, invite: str,
+    *, major: int = 1,
 ) -> bytes:
     current = parse_manifest(raw, keys, 0, "0.0.0")
     latest = Version(current.app.latest_version)
-    if latest.major != 1 or latest < Version("1.4.0") or current.disabled:
-        raise ManifestError("Expected an active Python release with migration support (>= 1.4.0)")
+    if latest.major != major or latest < Version("1.4.0") or current.disabled:
+        raise ManifestError(f"Expected an active {major}.x release with migration support")
     body = json.loads(raw)
     del body["signature"]
     body["sequence"] = max(current.sequence + 1, int(time.time()))
@@ -51,7 +54,8 @@ def main() -> None:
     mode = os.environ["MIGRATION_MODE"]
     if mode not in ("normal", "force_migration"):
         raise SystemExit("Unknown migration mode")
-    url = "https://toolcoc.firebaseapp.com/version.json"
+    major = {"1.x": 1, "2.x": 2}[os.environ["MIGRATION_CHANNEL"]]
+    url = manifest_url(major)
     key = serialization.load_pem_private_key(
         base64.b64decode(os.environ.pop("R2_SIGNING_KEY_PEM_B64")),
         password=os.environ.pop("RELEASE_KEY_PASSWORD").encode(),
@@ -61,9 +65,9 @@ def main() -> None:
     updated = change_policy(
         fetch_manifest(url), PUBLIC_KEYS, key,
         os.environ["TARGET_VERSION"] if mode == "force_migration" else None,
-        os.environ["DISCORD_INVITE"],
+        os.environ["DISCORD_INVITE"], major=major,
     )
-    Path("firebase/public/version.json").write_bytes(updated)
+    stage_manifests(Path("firebase/public"), major, updated, PUBLIC_KEYS)
     subprocess.run([
         "firebase", "deploy", "--only", "hosting", "--project", "toolcoc",
         "--config", "firebase/firebase.json",

@@ -21,7 +21,9 @@ export function discordPayload(version: string, notes: string, url: string) {
     embeds: [{
       title: `🚀 GameTool v${version} đã sẵn sàng!`,
       url, description, color: 0x2ecc71,
-      footer: { text: "Mở lại GameTool và chọn cập nhật khi có thông báo." },
+      footer: { text: version === "2.0.0"
+        ? "Nhấn vào tiêu đề để tải GameToolSetup.exe trong mục Assets."
+        : "Mở lại GameTool và chọn cập nhật khi có thông báo." },
     }],
   };
 }

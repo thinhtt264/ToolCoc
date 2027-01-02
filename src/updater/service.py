@@ -11,6 +11,7 @@ from typing import Any
 from packaging.version import Version
 
 from .assets import AssetsInstaller
+from .channels import channel_root
 from .http import download
 from .manifest import Manifest, ManifestError, parse_manifest, verify_file
 from .state import JsonStateStore
@@ -130,7 +131,7 @@ class UpdateService:
             self.manifest.assets.requires_app
         ):
             raise ManifestError("App update required before assets")
-        installer = AssetsInstaller(root / "assets")
+        installer = AssetsInstaller(channel_root(root, self.version) / "assets")
         previous = installer.current_version()
         try:
             installer.apply(archive, self.manifest.assets.version)

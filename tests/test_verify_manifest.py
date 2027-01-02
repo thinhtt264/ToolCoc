@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from gametool.updater.manifest import ManifestError
 
 spec = importlib.util.spec_from_file_location(
@@ -41,6 +40,25 @@ def signed_manifest(key: Ed25519PrivateKey, version: str) -> bytes:
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     body["signature"] = base64.b64encode(key.sign(canonical)).decode()
     return json.dumps(body).encode()
+
+
+def test_verifier_selects_v2_channel(monkeypatch):
+    from urllib.error import HTTPError
+
+    key = Ed25519PrivateKey.generate()
+    urls = []
+
+    def fetch(url):
+        urls.append(url)
+        if len(urls) == 1:
+            raise HTTPError(url, 404, "not published yet", None, None)
+        return signed_manifest(key, "2.0.0")
+
+    monkeypatch.setattr(verify_manifest, "PUBLIC_KEYS", [key.public_key().public_bytes_raw()])
+    monkeypatch.setattr(verify_manifest, "fetch_manifest", fetch)
+    monkeypatch.setattr(verify_manifest.time, "sleep", lambda _: None)
+    verify_manifest.wait_for_published_manifest("2.0.0")
+    assert urls == ["https://toolcoc.firebaseapp.com/v2/version.json"] * 2
 
 
 def test_verifier_waits_for_signed_release_to_be_published(monkeypatch: pytest.MonkeyPatch) -> None:
