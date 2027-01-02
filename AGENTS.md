@@ -13,7 +13,9 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 
 Khi yêu cầu chỉ là thảo luận, khảo sát, lập hoặc sửa kế hoạch, viết hoặc sửa tài liệu, không tự chạy toàn bộ test, lint hay typecheck. Chỉ kiểm tra nội dung liên quan hoặc chạy lệnh người dùng yêu cầu. Xét phạm vi công việc hiện tại, kể cả khi working tree có sẵn thay đổi từ việc khác.
 
-Nếu công việc có thay đổi mã, kiểm thử, cấu hình chạy, quy trình build hoặc tài nguyên ứng dụng, kể cả khi kèm sửa tài liệu hay kế hoạch, AI agent phải chạy và đạt cả ba lệnh sau trên máy làm việc trước khi báo hoàn tất.
+Khi điều tra hoặc tái hiện lỗi, chỉ chạy các test cần thiết để tái hiện và xác nhận lỗi. Quy tắc này áp dụng cả khi thêm hoặc sửa test hay fixture phục vụ việc tái hiện. Chỉ chạy toàn bộ test, lint hoặc typecheck nếu người dùng yêu cầu.
+
+Khi triển khai bản sửa lỗi hoặc thực hiện thay đổi khác đối với mã, kiểm thử, cấu hình chạy, quy trình build hoặc tài nguyên ứng dụng, kể cả khi kèm sửa tài liệu hay kế hoạch, AI agent phải chạy và đạt cả ba lệnh sau trên máy làm việc trước khi báo hoàn tất.
 
 ```bash
 rtk bun run test

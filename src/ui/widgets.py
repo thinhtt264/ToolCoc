@@ -47,6 +47,8 @@ def rounded_photo(
 
 
 class RoundedButton(tk.Canvas):
+    icon: tk.PhotoImage
+
     def __init__(
         self,
         parent: tk.Misc,

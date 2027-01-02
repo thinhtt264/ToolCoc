@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from gametool.updater import (
     AssetsInstaller,
     JsonStateStore,
@@ -49,6 +48,116 @@ def signed_manifest(key: Ed25519PrivateKey, **changes: object) -> bytes:
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     body["signature"] = base64.b64encode(key.sign(canonical)).decode()
     return json.dumps(body).encode()
+
+
+def test_signed_migration_stops_startup_and_survives_offline_until_released(tmp_path, monkeypatch):
+    from gametool.updater.startup import MigrationRequired
+
+    key = Ed25519PrivateKey.generate()
+    keys = [key.public_key().public_bytes_raw()]
+    store = JsonStateStore(tmp_path / "state.json")
+    migration = {"target_version": "2.2.0", "discord_url": "https://discord.gg/test"}
+    raw = signed_manifest(key, migration=migration)
+    monkeypatch.setattr("gametool.updater.service.time.sleep", lambda _: None)
+
+    def offline():
+        raise TimeoutError
+
+    for fetch in (lambda: raw, offline):
+        with pytest.raises(MigrationRequired) as caught:
+            check_startup(fetch, keys, store, "2.1.0", tmp_path)
+        assert caught.value.migration.target_version == "2.2.0"
+        assert "https://discord.gg/test" in str(caught.value)
+    assert check_startup(lambda: signed_manifest(key, sequence=3), keys, store, "2.1.0", tmp_path)
+    assert check_startup(offline, keys, store, "2.1.0", tmp_path)
+
+
+def test_periodic_check_only_signals_migration_to_older_versions(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    keys = [key.public_key().public_bytes_raw()]
+    store = JsonStateStore(tmp_path / "state.json")
+    events = []
+    migration = {"target_version": "2.1.0", "discord_url": "https://discord.gg/test"}
+    raw = signed_manifest(key, migration=migration)
+    service = UpdateService(lambda: raw, keys, store, "2.1.0", events.append)
+    service.check(migration_only=True)
+    assert not events
+    assert check_startup(lambda: raw, keys, store, "2.1.0", tmp_path)
+    service = UpdateService(lambda: raw, keys, store, "2.0.0", events.append)
+    service.check(migration_only=True)
+    assert [event["event"] for event in events] == ["migration_required"]
+    assert events[0]["migration"].discord_url == "https://discord.gg/test"
+
+
+@pytest.mark.parametrize("url", ["http://discord.gg/abc", "https://discord.gg.other/abc", "https://discord.gg/"])
+def test_migration_requires_a_discord_invite(url):
+    key = Ed25519PrivateKey.generate()
+    raw = signed_manifest(key, migration={"target_version": "3.0.0", "discord_url": url})
+    with pytest.raises(ManifestError):
+        parse_manifest(raw, [key.public_key().public_bytes_raw()], 0, "2.0.0")
+
+
+def test_remote_toggle_preserves_release_and_restores_normal_policy(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from manage_migration import change_policy
+
+    key = Ed25519PrivateKey.generate()
+    keys = [key.public_key().public_bytes_raw()]
+    current = json.loads(signed_manifest(key))
+    current["app"].update(latest_version="1.4.0", min_supported_version="1.0.0")
+    current["assets"]["requires_app"] = "1.4.0"
+    raw = signed_manifest(key, app=current["app"], assets=current["assets"])
+    enabled = change_policy(raw, keys, key, "2.0.0", "https://discord.gg/test")
+    forced = parse_manifest(enabled, keys, 3, "1.4.0")
+    assert forced.app.min_supported_version == "1.4.0"
+    assert forced.migration.target_version == "2.0.0"
+    assert forced.app.url == current["app"]["url"]
+    assert json.loads(enabled)["assets"] == current["assets"]
+    disabled = change_policy(enabled, keys, key, None, "")
+    restored = parse_manifest(disabled, keys, forced.sequence + 1, "1.4.0")
+    assert restored.migration is None
+    assert json.loads(disabled)["app"] == current["app"]
+    with pytest.raises(ManifestError):
+        change_policy(raw, keys, key, "1.4.0", "https://discord.gg/test")
+    with pytest.raises(ManifestError):
+        change_policy(raw, keys, key, "2.0.0", "https://example.org/test")
+    with pytest.raises(ManifestError):
+        change_policy(raw.replace(b"1.4.0", b"1.3.3"), keys, key, None, "")
+    current["app"]["latest_version"] = "1.3.3"
+    old = signed_manifest(key, app=current["app"])
+    with pytest.raises(ManifestError):
+        change_policy(old, keys, key, "2.0.0", "https://discord.gg/test")
+
+
+def test_cli_poll_only_checks_when_due_and_reports_migration(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from gametool.updater import startup
+
+    key = Ed25519PrivateKey.generate()
+    calls = []
+    now = [0]
+    monkeypatch.setattr(startup, "PUBLIC_KEYS", [key.public_key().public_bytes_raw()])
+    monkeypatch.setattr(startup, "__version__", "2.1.0")
+    monkeypatch.setattr(startup, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(startup.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(startup, "threading", SimpleNamespace(
+        Thread=lambda target, kwargs, daemon: SimpleNamespace(start=lambda: target(**kwargs))
+    ))
+
+    def fetch(url):
+        calls.append(url)
+        return signed_manifest(
+            key, migration={"target_version": "3.0.0", "discord_url": "https://discord.gg/test"}
+        )
+
+    monkeypatch.setattr(startup, "fetch_manifest", fetch)
+    check = startup.cli_migration_check()
+    assert check() is None
+    assert not calls
+    now[0] = 300
+    assert "https://discord.gg/test" in check()
+    assert len(calls) == 1
 
 
 def test_manifest_signature_sequence_and_version() -> None:

@@ -66,6 +66,8 @@ def main() -> None:
         raise SystemExit("Invalid release versions or sequence")
     if args.version != __version__:
         raise SystemExit("--version must match gametool.__version__ embedded in the Windows build")
+    if Version(args.version).major != 1:
+        raise SystemExit("The Python update endpoint is reserved for 1.x installers")
     package_version = json.loads(Path("package.json").read_text())["version"]
     if args.version != package_version:
         raise SystemExit("Release version must match package.json")
@@ -78,6 +80,8 @@ def main() -> None:
         if error.code != 404:
             raise
     else:
+        if published.get("migration"):
+            raise SystemExit("Restore normal mode before publishing another Python release")
         if args.sequence <= int(published["sequence"]):
             raise SystemExit("Release sequence must exceed published manifest")
         if Version(args.version) < Version(published["app"]["latest_version"]):

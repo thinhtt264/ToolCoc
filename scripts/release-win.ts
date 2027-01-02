@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { packageVersion } from "./version";
+import { readChangelog } from "./changelog";
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/i;
 
@@ -15,7 +15,7 @@ export function releaseCreateArgs(tag: string, sha: string): string[] {
     "release", "create", tag, "dist/GameToolSetup.exe", "dist/GameToolUpdate.exe",
     "--target", sha,
     "--title", `GameTool v${version} (${sha.slice(0, 8)})`,
-    "--notes", `Windows installer for commit ${sha}.`,
+    "--notes-file", `changelogs/${version}.md`,
     "--latest",
   ];
 }
@@ -30,7 +30,7 @@ if (import.meta.main) {
       throw new Error(`${file} is missing; run bun run package:setup first`);
     }
   }
-  const version = packageVersion(root);
+  const { version } = readChangelog(root);
   const tag = releaseTag(version, sha);
   const existing = Bun.spawnSync(["gh", "release", "view", tag], {
     cwd: root,

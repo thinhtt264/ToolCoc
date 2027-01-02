@@ -21,6 +21,8 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    outputs:
+      verified_commit: ${{ steps.verify.outputs.commit }}
     steps:
       - name: Checkout version tag
         uses: actions/checkout@v4
@@ -96,7 +98,10 @@ jobs:
             --deploy
 
       - name: Verify published manifest
-        run: uv run python tools/verify_manifest.py
+        id: verify
+        run: |
+          uv run python tools/verify_manifest.py
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Prune old R2 release versions
         env:
@@ -104,3 +109,15 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: uv run --extra release python tools/release_r2.py "$RELEASE_VERSION"
+
+  notify:
+    needs: deploy
+    # Cleanup failures don't invalidate an already verified update.
+    if: ${{ !cancelled() && needs.deploy.outputs.verified_commit != '' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/notify-discord.yml
+    with:
+      verified_commit: ${{ needs.deploy.outputs.verified_commit }}
+    secrets:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

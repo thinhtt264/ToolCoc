@@ -1,0 +1,54 @@
+name: Manage Python Migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Open only the Discord handoff or restore normal startup
+        type: choice
+        required: true
+        options:
+          - normal
+          - force_migration
+      target_version:
+        description: Version users must install from Discord
+        type: string
+        default: '2.0.0'
+      discord_invite:
+        description: Discord invitation URL
+        type: string
+        default: 'https://discord.gg/JvdbQy6zz'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-signed-update
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+      - name: Prepare Firebase credentials
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON_B64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON_B64 }}
+        run: |
+          umask 077
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON_B64" | base64 --decode > "$RUNNER_TEMP/firebase.json"
+      - name: Sign, deploy and verify the migration policy
+        env:
+          MIGRATION_MODE: ${{ inputs.mode }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          DISCORD_INVITE: ${{ inputs.discord_invite }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase.json
+          R2_SIGNING_KEY_PEM_B64: ${{ secrets.R2_SIGNING_KEY_PEM_B64 }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: uv run python tools/manage_migration.py

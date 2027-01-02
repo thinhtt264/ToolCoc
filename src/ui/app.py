@@ -7,7 +7,6 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-import webbrowser
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -38,6 +37,7 @@ from gametool.features.rally import session as rally_session
 from gametool.features.rally.runner import RallyProgress
 from gametool.observability import finish_usage_session, start_usage_session
 from gametool.ui import donate, event_pump, session, updates
+from gametool.ui.migration import discord_button, open_discord, show_migration
 from gametool.ui.tabs import artifact_adventure, fishing, rally, treasure_hunt
 from gametool.ui.tabs.campaign import formation_view
 from gametool.ui.tabs.campaign import tab as campaign
@@ -48,13 +48,15 @@ from gametool.ui.widgets import (
 )
 from gametool.updater import AssetsInstaller, JsonStateStore
 from gametool.updater.http import fetch_manifest
+from gametool.updater.manifest import Migration
 from gametool.updater.service import UpdateService
-from gametool.updater.startup import UpdateInProgress, run_startup_gate
+from gametool.updater.startup import MigrationRequired, UpdateInProgress, run_startup_gate
 from gametool.updater.trusted_keys import PUBLIC_KEYS
 from gametool.updater.windows_installer import UpdateLock
 
 
 class GameToolWindow:
+    _migration: Migration | None = None
     _update_blocked = False
     _update_in_progress = False
     _update_lock: UpdateLock | None = None
@@ -184,11 +186,11 @@ class GameToolWindow:
         title_row = ttk.Frame(content)
         title_row.pack(fill="x")
         ttk.Label(title_row, text="GameTool", style="Title.TLabel").pack(side="left")
-        open_telegram = partial(self._open_link, "Telegram", "https://t.me/+Lfbhv2yexBJmNjY9")
+        open_community = partial(open_discord, root)
         self.free_badge = RoundedButton(
             title_row,
             text="Tool miễn phí",
-            command=open_telegram,
+            command=open_community,
             height=28,
             radius=14,
             fill="#d6f5e5",
@@ -198,23 +200,10 @@ class GameToolWindow:
             font=("Segoe UI", 10, "bold"),
         )
         self.free_badge.pack(side="left", padx=(8, 0))
-        self.telegram_button = RoundedButton(
-            title_row,
-            text="Lấy tool trên Telegram",
-            command=open_telegram,
-            height=36,
-            radius=18,
-            fill="#087bb5",
-            hover_fill="#096899",
-            foreground="#ffffff",
-            background="#f4f7fb",
-            font=("Segoe UI", 10, "bold"),
-            text_offset_x=14,
+        self.discord_button = discord_button(
+            title_row, "Lấy tool trên Discord", open_community, "#f4f7fb"
         )
-        self.telegram_button.create_polygon(
-            10, 17, 30, 9, 27, 27, 19, 21, 26, 14, 16, 19, fill="#ffffff", tags="plane"
-        )
-        self.telegram_button.pack(side="left", padx=(8, 0))
+        self.discord_button.pack(side="left", padx=(8, 0))
         self.donate_button = RoundedButton(
             title_row,
             text="💗 Donate",
@@ -235,10 +224,10 @@ class GameToolWindow:
             info_row, text="LDPlayer · Tự nhận diện màn hình dọc", style="Muted.TLabel"
         )
         self.standard_label.pack(side="left")
-        self.facebook_button = RoundedButton(
+        self.support_button = RoundedButton(
             info_row,
-            text="Hỗ trợ qua Facebook",
-            command=partial(self._open_link, "Facebook", "https://www.facebook.com/thinhpro264"),
+            text="Hỗ trợ qua Discord",
+            command=open_community,
             height=28,
             radius=14,
             fill="#e2edff",
@@ -247,7 +236,7 @@ class GameToolWindow:
             background="#f4f7fb",
             font=("Segoe UI", 10, "bold"),
         )
-        self.facebook_button.pack(side="right")
+        self.support_button.pack(side="right")
         ttk.Label(info_row, text="© thinhpro264", style="Muted.TLabel").pack(side="right", padx=10)
         self._style_module_tabs()
         self.notebook = ttk.Notebook(content, style="Module.TNotebook")
@@ -321,11 +310,8 @@ class GameToolWindow:
         root.after(100, self.poll)
         if PUBLIC_KEYS:
             self.root.after(0, lambda: self.check_updates(manual=False))
+            updates.schedule_migration_check(self)
         self.root.after(700, self._show_initial_donate_popup)
-
-    def _open_link(self, service: str, url: str) -> None:
-        if not webbrowser.open_new_tab(url):
-            messagebox.showerror(f"Không mở được {service}", url, parent=self.root)
 
     @staticmethod
     def _make_log(parent: ttk.LabelFrame, height: int = 14) -> ttk.Treeview:
@@ -712,6 +698,9 @@ def main() -> None:
             if not run_startup_gate():
                 return
             break
+        except MigrationRequired as error:
+            show_migration(error.migration)
+            return
         except UpdateInProgress as error:
             messagebox.showinfo("Đang cập nhật", str(error))
             return
@@ -728,7 +717,7 @@ def main() -> None:
     style = ttk.Style(root)
     if root.tk.call("tk", "windowingsystem") == "win32" and "vista" in style.theme_names():
         style.theme_use("vista")
-    GameToolWindow(root)
+    window = GameToolWindow(root)
     start_usage_session(data_root(), "gui")
     crash_log = None
     if sys.platform == "win32" and not faulthandler.is_enabled():
@@ -744,6 +733,8 @@ def main() -> None:
             faulthandler.disable()
             crash_log.close()
         finish_usage_session()
+    if window._migration is not None:
+        show_migration(window._migration)
 
 
 if __name__ == "__main__":

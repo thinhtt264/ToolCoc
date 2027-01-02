@@ -16,6 +16,7 @@ from .manifest import Manifest, ManifestError, parse_manifest, verify_file
 from .state import JsonStateStore
 
 logger = logging.getLogger(__name__)
+MIGRATION_CHECK_INTERVAL_S = 5 * 60
 
 
 class UpdateService:
@@ -39,12 +40,13 @@ class UpdateService:
         self.cancel = threading.Event()
         self.dismissed: set[str] = set()
 
-    def check(self, manual: bool = False) -> None:
+    def check(self, manual: bool = False, *, migration_only: bool = False) -> None:
         if not self._lock.acquire(blocking=False):
             return
         try:
-            self.manifest = None
-            self.emit({"event": "update_checking", "manual": manual})
+            if not migration_only:
+                self.manifest = None
+                self.emit({"event": "update_checking", "manual": manual})
             state = self.state.read()
             try:
                 try:
@@ -69,6 +71,12 @@ class UpdateService:
                     int(state.get("max_sequence", 0)),
                     self.version,
                 )
+            migration = manifest.migration
+            if migration and Version(self.version) < Version(migration.target_version):
+                self.emit({"event": "migration_required", "migration": migration})
+                return
+            if migration_only:
+                return
             self.manifest = manifest
             if manifest.disabled:
                 self.emit({"event": "update_blocked", "message": manifest.message})
@@ -87,7 +95,8 @@ class UpdateService:
                     self.emit({"event": "update_current", "version": self.version})
         except Exception as error:
             logger.exception("Update check failed")
-            self.emit({"event": "update_error", "message": str(error)})
+            if not migration_only:
+                self.emit({"event": "update_error", "message": str(error)})
         finally:
             self._lock.release()
 

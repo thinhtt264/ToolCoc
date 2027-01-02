@@ -36,7 +36,7 @@ from gametool.features.fishing.runner import FishingRunner
 from gametool.features.treasure_hunt.solver import Piece, solve
 from gametool.features.treasure_hunt.stages import STAGES
 from gametool.observability import start_usage_session, track_module_started
-from gametool.updater.startup import run_startup_gate
+from gametool.updater.startup import MigrationRequired, cli_migration_check, run_startup_gate
 from gametool.vision.templates import FrameNormalizer
 
 PAUSE_FILENAME_FORMAT = "paused_%Y%m%d_%H%M%S.png"
@@ -220,6 +220,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             if not run_startup_gate():
                 return 0
+        except MigrationRequired as error:
+            print(error, file=sys.stderr)
+            return 1
         except Exception as error:  # noqa: BLE001 - block every terminal command until verified
             print(f"Không thể xác minh phiên bản hoặc cập nhật GameTool: {error}", file=sys.stderr)
             return 1
@@ -402,7 +405,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             durations = []
             checked_display = False
             frame_count = 0
+            check_migration = cli_migration_check() if sys.platform == "win32" else None
             while not runner.paused_reason and (args.forever or not runner.finished):
+                if check_migration and (reason := check_migration()):
+                    print(reason, file=sys.stderr)
+                    return 1
                 if args.max_frames is not None and frame_count >= args.max_frames:
                     break
                 capture_started = time.monotonic()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -12,7 +13,8 @@ from gametool import __version__
 from gametool.desktop.session import data_root
 
 from .http import fetch_manifest
-from .service import UpdateService
+from .manifest import Migration
+from .service import MIGRATION_CHECK_INTERVAL_S, UpdateService
 from .state import JsonStateStore
 from .trusted_keys import PUBLIC_KEYS
 from .windows_installer import UpdateLock, WindowsInstaller
@@ -23,6 +25,12 @@ INSTALLER_POLL_INTERVAL_S = 0.1
 
 class UpdateGateError(RuntimeError):
     pass
+
+
+class MigrationRequired(UpdateGateError):
+    def __init__(self, migration: Migration) -> None:
+        self.migration = migration
+        super().__init__(f"{migration.message} {migration.discord_url}")
 
 
 class UpdateInProgress(UpdateGateError):
@@ -45,6 +53,8 @@ def check_startup(
     service = UpdateService(fetch, keys, state, version, events.append)
     service.check()
     for event in events:
+        if event["event"] == "migration_required":
+            raise MigrationRequired(event["migration"])
         if event["event"] == "update_mandatory":
             lock.acquire()
             try:
@@ -63,6 +73,34 @@ def check_startup(
                 raise UpdateInProgress()
             return True
     raise UpdateGateError("Không thể xác minh phiên bản GameTool.")
+
+
+def cli_migration_check() -> Callable[[], str | None]:
+    """Poll from long-running Windows commands without blocking frame processing."""
+    due = time.monotonic() + MIGRATION_CHECK_INTERVAL_S
+    reason: str | None = None
+
+    def receive(event: dict[str, Any]) -> None:
+        nonlocal reason
+        if event["event"] == "migration_required":
+            reason = str(MigrationRequired(event["migration"]))
+
+    service = UpdateService(
+        lambda: fetch_manifest("https://toolcoc.firebaseapp.com/version.json"),
+        PUBLIC_KEYS, JsonStateStore(data_root() / "state.json"), __version__, receive,
+    )
+
+    def check() -> str | None:
+        nonlocal due
+        now = time.monotonic()
+        if now >= due:
+            due = now + MIGRATION_CHECK_INTERVAL_S
+            threading.Thread(
+                target=service.check, kwargs={"migration_only": True}, daemon=True
+            ).start()
+        return reason
+
+    return check
 
 
 def run_startup_gate() -> bool:

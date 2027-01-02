@@ -16,7 +16,7 @@ from typing import cast
 
 from gametool.desktop.session import DesktopControl, find_adb
 from gametool.features.campaign.runner import run_campaign
-from gametool.updater.startup import run_startup_gate
+from gametool.updater.startup import MigrationRequired, cli_migration_check, run_startup_gate
 
 
 def _show_loss_limit_dialog(stage: str | None) -> None:
@@ -40,6 +40,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             if not run_startup_gate():
                 return 0
+        except MigrationRequired as error:
+            print(error, file=sys.stderr)
+            return 1
         except Exception as error:  # noqa: BLE001 - block campaign before any worker starts
             print(f"Không thể xác minh phiên bản hoặc cập nhật GameTool: {error}", file=sys.stderr)
             return 1
@@ -63,8 +66,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     result = 1
     loss_limit_stage: str | None = None
     alert = None
+    check_migration = cli_migration_check() if sys.platform == "win32" else None
     try:
         while deadline is None or time.monotonic() < deadline:
+            if check_migration and (reason := check_migration()):
+                print(reason, file=sys.stderr)
+                break
             try:
                 event = messages.get(timeout=0.5)
             except queue.Empty:

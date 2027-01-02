@@ -37,12 +37,41 @@ class AssetsRelease:
 
 
 @dataclass(frozen=True)
+class Migration:
+    target_version: str
+    discord_url: str
+
+    @property
+    def message(self) -> str:
+        return (
+            "Phiên bản GameTool hiện tại không còn được hỗ trợ. "
+            f"Vui lòng vào Discord để tải và cài đặt GameTool {self.target_version}."
+        )
+
+
+@dataclass(frozen=True)
 class Manifest:
     sequence: int
     app: AppRelease
     assets: AssetsRelease
     disabled: bool
     message: str
+    migration: Migration | None = None
+
+
+DISCORD_INVITE_PATTERN = re.compile(r"https://discord\.gg/[A-Za-z0-9_-]{1,100}")
+
+
+def _migration(value: object) -> Migration | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ManifestError("Invalid migration policy")
+    target = _version(value.get("target_version"))
+    invite = value.get("discord_url")
+    if not isinstance(invite, str) or not DISCORD_INVITE_PATTERN.fullmatch(invite):
+        raise ManifestError("Invalid Discord invite")
+    return Migration(str(target), invite)
 
 
 def _version(value: object) -> Version:
@@ -139,6 +168,7 @@ def parse_manifest(
             ),
             switch["disabled"],
             switch["message"],
+            _migration(document.get("migration")),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         if isinstance(error, ManifestError):

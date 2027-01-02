@@ -39,6 +39,94 @@ def starts(window):
     )
 
 
+def test_migration_replaces_startup_instead_of_creating_main_window(tmp_path, monkeypatch):
+    from gametool.ui import app
+    from gametool.updater.manifest import Migration
+    from gametool.updater.startup import MigrationRequired
+
+    migration = Migration("2.0.0", "https://discord.gg/test")
+    shown = []
+    monkeypatch.setattr(app, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(app, "run_startup_gate", Mock(side_effect=MigrationRequired(migration)))
+    monkeypatch.setattr(app, "show_migration", shown.append)
+    monkeypatch.setattr(app.tk, "Tk", lambda: pytest.fail("Main GUI must stay closed"))
+    app.main()
+    assert shown == [migration]
+
+
+def test_migration_during_session_shows_only_popup_after_close(tmp_path, monkeypatch, collect_tk_cycles):
+    from gametool.ui import app
+    from gametool.updater.manifest import Migration
+
+    migration = Migration("2.0.0", "https://discord.gg/test")
+    order = []
+    monkeypatch.setattr(app, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(app, "PUBLIC_KEYS", [])
+    monkeypatch.setattr(app, "run_startup_gate", lambda: True)
+    monkeypatch.setattr(app, "start_usage_session", lambda *_: None)
+    monkeypatch.setattr(app, "finish_usage_session", lambda: order.append("stopped"))
+    monkeypatch.setattr(app, "show_migration", lambda value: order.append(value))
+    original = app.GameToolWindow
+
+    def create(root):
+        root.withdraw()
+        window = original(root)
+        window.messages.put({"event": "migration_required", "migration": migration})
+        root.after(1000, root.destroy)
+        return window
+
+    monkeypatch.setattr(app, "GameToolWindow", create)
+    try:
+        app.main()
+    except tk.TclError as error:
+        if "display" in str(error):
+            pytest.skip("Tk display unavailable")
+        raise
+    assert order == ["stopped", migration]
+
+
+def test_migration_closes_active_gui_and_stops_event_pump(window, monkeypatch):
+    from gametool.updater.manifest import Migration
+
+    migration = Migration("2.0.0", "https://discord.gg/test")
+    window.worker = SimpleNamespace(is_alive=lambda: True)
+    monkeypatch.setattr(window, "_stop_treasure", Mock())
+    monkeypatch.setattr(window.root, "destroy", Mock())
+    monkeypatch.setattr(window, "_apply_update", Mock())
+    window.messages.put({"event": "migration_required", "migration": migration})
+    window.messages.put({"event": "update_current"})
+    window.poll()
+    assert window._migration == migration
+    assert window._starts_blocked()
+    assert window.control.stop_event.is_set()
+    window._stop_treasure.assert_called_once()
+    window.root.destroy.assert_called_once()
+    window._apply_update.assert_not_called()
+
+
+def test_migration_popup_explains_the_required_setup_and_opens_discord(monkeypatch, collect_tk_cycles):
+    from gametool.ui.migration import build_migration
+    from gametool.updater.manifest import Migration
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk display unavailable")
+    root.withdraw()
+    try:
+        opened = []
+        monkeypatch.setattr("webbrowser.open_new_tab", lambda url: opened.append(url) or True)
+        build_migration(root, Migration("2.0.0", "https://discord.gg/test"))
+        labels = " ".join(w.cget("text") for w in root.winfo_children() if isinstance(w, tk.Label))
+        assert "không còn được hỗ trợ" in labels
+        assert "Vui lòng vào Discord" in labels
+        assert "2.0.0" in labels
+        next(w for w in root.winfo_children() if isinstance(w, tk.Canvas)).invoke()
+        assert opened == ["https://discord.gg/test"]
+    finally:
+        root.destroy()
+
+
 @pytest.mark.parametrize("module", ["artifact_adventure", "campaign", "fishing", "rally"])
 def test_update_stops_before_download_and_latches_all_starts(window, monkeypatch, module):
     window.active_module = module

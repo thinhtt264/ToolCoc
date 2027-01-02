@@ -12,10 +12,22 @@ from typing import TYPE_CHECKING, Any
 
 from gametool import __version__
 from gametool.desktop.session import data_root, write_log_event
+from gametool.updater.service import MIGRATION_CHECK_INTERVAL_S
 from gametool.updater.windows_installer import WindowsInstaller
 
 if TYPE_CHECKING:
     from gametool.ui.app import GameToolWindow
+
+
+def schedule_migration_check(self: GameToolWindow) -> None:
+    def check() -> None:
+        if not self._update_in_progress and not self._restarting:
+            threading.Thread(
+                target=self.updates.check, kwargs={"migration_only": True}, daemon=True
+            ).start()
+        schedule_migration_check(self)
+
+    self.root.after(MIGRATION_CHECK_INTERVAL_S * 1000, check)
 
 
 def check_updates(self: GameToolWindow, manual: bool, public_keys: list[bytes]) -> None:
@@ -134,6 +146,11 @@ def _launch_updated_app() -> None:
 
 def handle_event(self: GameToolWindow, event: dict[str, Any]) -> bool:
     match event["event"]:
+        case "migration_required":
+            self._migration = event["migration"]
+            self._restarting = True
+            block_sessions(self)
+            self.close()
         case "update_checking":
             self.update_button.configure(state="disabled", text="Đang kiểm tra...")
         case "update_check_done":

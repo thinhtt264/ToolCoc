@@ -439,14 +439,19 @@ chỉ tạo wheel/sdist Python, không tạo được file Windows `.exe`.
 
 ## Tạo một file setup khi chỉ có Mac
 
-Khi phát hành phiên bản mới, chỉ sửa `version` trong `package.json`. Python package,
-file setup Windows và các script tạo tag/release đều đọc phiên bản từ đó.
+Khi phát hành phiên bản mới, tăng `version` trong `package.json` và viết
+`changelogs/X.Y.Z.md` tương ứng. Python package, file setup Windows và các script
+tạo tag/release đều đọc phiên bản từ `package.json`. Có thể dùng skill
+[$release](.agents/skills/release/SKILL.md) với `patch`, `minor` hoặc `major`
+để Codex chuẩn bị cả hai file trước khi duyệt. Xem trước bằng `rtk bun run release:preview`.
+Khi push lên `main`, nếu thiếu file hoặc nội dung trống thì workflow dừng trước khi build.
 
 Repo có workflow [Build Windows Setup](.github/workflows/build-windows-setup.yml). Mỗi lần push
 lên `main`, GitHub Actions dùng Windows runner để build `dist/GameTool/`, biên dịch
 hai installer bằng Inno Setup và tải `GameToolSetup.exe` cùng `GameToolUpdate.exe` lên
 GitHub Release. File setup dùng để cài mới; file update-only được phát hành qua R2.
-Pipeline tự tạo Release và triển khai manifest cập nhật khi push lên `main`.
+GitHub Release sử dụng nội dung changelog. Nếu tag `vX.Y.Z` đã trỏ đến một commit
+khác, build mới cùng version không triển khai manifest và không gửi Discord.
 Vào mục **Releases** của
 GitHub repository, tải trực tiếp file setup và gửi cho người dùng cuối. Mỗi Release có tag
 gồm version và commit rút gọn, nên có thể xác định đúng source của file setup. Có thể chạy
@@ -471,3 +476,50 @@ cài vào `%LOCALAPPDATA%\Programs\GameTool` không cần quyền admin,
 tạo shortcut Desktop và Start Menu, và đăng ký mục gỡ cài đặt. Config, log và dữ liệu
 cập nhật nằm trong `%APPDATA%\GameTool`. Bản onedir không hỗ trợ tương thích ngược
 với bản onefile.
+
+## Thông báo phát hành trên Discord
+
+1. Trong Discord, vào **Server Settings → Integrations → Webhooks**, tạo webhook
+   cho kênh thông báo và đặt tên cùng ảnh đại diện cho GameTool.
+2. Dán URL gốc của webhook vào **Settings → Secrets and variables → Actions →
+   New repository secret** của GitHub với tên `DISCORD_WEBHOOK_URL`. Giữ kín URL.
+3. Khi workflow đã có trên `main`, vào **Actions → Notify Discord → Run workflow**
+   trên `main` để đăng [bài đầu tiên](changelogs/1.3.3.md) khi bản đang phát hành
+   vẫn là `1.3.3`. Quy trình thủ công kiểm tra lại manifest và hai file tải xuống
+   cho phiên bản trong `package.json`, không build hoặc deploy lại.
+
+Các phiên bản tiếp theo tự gửi sau khi **Deploy Signed Update** xác minh bản cập nhật.
+Tiêu đề Discord dẫn đến đúng GitHub Release của commit đã deploy. Nếu nội dung dài,
+Discord hiển thị đoạn đầu kèm liên kết đọc tiếp. Lỗi gửi không thay đổi bản đã triển khai.
+
+Khi cần thử lại, chạy **Notify Discord** trên `main`. Workflow dùng ghi chú ẩn trong
+GitHub Release của bản đã deploy để tránh gửi trùng. Giữ nguyên `<!-- discord:ID -->`
+khi sửa ghi chú. Nếu thấy `<!-- discord:pending -->` trong chế độ chỉnh sửa release,
+hãy kiểm tra kênh trước. Nếu tin đã đăng, thay `pending` bằng ID tin nhắn.
+Nếu chắc chắn chưa đăng, xóa ghi chú ẩn này rồi chạy lại workflow.
+
+## Chuyển người dùng Windows sang bộ cài mới qua Discord
+
+Phát hành bản Python `1.4.0` có hỗ trợ chuyển đổi trước. Ở chế độ bình thường,
+GameTool vẫn chạy như cũ. Chỉ bật chuyển đổi khi đã thử cài bản mới và xác nhận
+người dùng có thể tải bộ cài qua [Discord](https://discord.gg/JvdbQy6zz).
+
+1. Vào **Actions → Manage Python Migration → Run workflow** trên `main`.
+2. Chọn `force_migration`, nhập phiên bản đích (ví dụ `2.0.0`) và URL mời
+   dạng `https://discord.gg/...`. Kiểm tra lại phiên bản và liên kết trước khi chạy.
+3. Workflow ký lại `version.json` trên Firebase, tăng `sequence` và đặt phiên bản
+   tối thiểu bằng bản Python đang phát hành. Các bản cũ như `1.3.3` sẽ cài bản
+   Python này qua updater hiện có. Bộ cài Native được phân phối riêng trên Discord.
+4. Để gỡ chặn, chạy lại với `normal`. Workflow khôi phục mức tối thiểu trước khi
+   bật chuyển đổi. Người dùng mở lại ứng dụng khi có mạng để nhận cấu hình mới.
+
+Ứng dụng kiểm tra khi mở và mỗi 5 phút lúc chạy. Khi nhận lệnh, GameTool dừng
+tác vụ và chỉ hiện cửa sổ hướng dẫn. CLI Windows dừng với thông báo và liên kết.
+Nếu mất mạng, chính sách đã ký gần nhất vẫn có hiệu lực. Máy chưa nhận lệnh
+có thể tiếp tục dùng bản cũ đến khi kết nối lại.
+
+Workflow dùng chung khóa ký và tài khoản Firebase với **Deploy Signed Update**.
+Chỉ kênh Python `1.x` được ghi vào `/version.json`. Khi đang bật chuyển đổi,
+script phát hành chặn ghi đè chính sách. Native cần dùng endpoint cập nhật riêng.
+Biểu tượng Discord đóng gói trong `assets/discord.png` lấy từ
+[bộ nhận diện Discord](https://discord.com/branding).

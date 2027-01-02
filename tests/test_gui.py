@@ -37,28 +37,28 @@ def test_main_window_links_and_donate_popup(monkeypatch, tmp_path):
         assert window.free_badge.itemcget("label", "text") == "Tool miễn phí"
         assert window.free_badge.winfo_ismapped()
         assert not any(
-            isinstance(child, ttk.Combobox) for child in window.facebook_button.master.winfo_children()
+            isinstance(child, ttk.Combobox) for child in window.support_button.master.winfo_children()
         )
-        button = window.telegram_button
-        assert button.itemcget("label", "text") == "Lấy tool trên Telegram"
+        button = window.discord_button
+        assert button.itemcget("label", "text") == "Lấy tool trên Discord"
         assert button.winfo_ismapped()
         button.event_generate("<Enter>")
         button.event_generate("<Leave>")
-        assert button.find_withtag("plane")
+        assert button.find_withtag("discord")
         assert opened == []
         button.event_generate("<Button-1>", x=18, y=18)
         window.free_badge.invoke()
-        assert opened == ["https://t.me/+Lfbhv2yexBJmNjY9"] * 2
-        facebook = window.facebook_button
-        assert facebook.winfo_ismapped()
-        assert facebook.itemcget("label", "text") == "Hỗ trợ qua Facebook"
+        assert opened == ["https://discord.gg/JvdbQy6zz"] * 2
+        support = window.support_button
+        assert support.winfo_ismapped()
+        assert support.itemcget("label", "text") == "Hỗ trợ qua Discord"
         assert any(
             child.winfo_ismapped() and child.cget("text") == "© thinhpro264"
-            for child in facebook.master.winfo_children()
+            for child in support.master.winfo_children()
             if isinstance(child, ttk.Label)
         )
-        facebook.event_generate("<Button-1>", x=20, y=14)
-        assert opened[-1] == "https://www.facebook.com/thinhpro264"
+        support.event_generate("<Button-1>", x=20, y=14)
+        assert opened[-1] == "https://discord.gg/JvdbQy6zz"
 
         window._show_initial_donate_popup()
         panel = window._donate_popup.winfo_children()[0]

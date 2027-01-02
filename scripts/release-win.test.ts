@@ -13,7 +13,7 @@ test("GitHub release publishes setup and update-only installers", () => {
       "dist/GameToolSetup.exe", "dist/GameToolUpdate.exe",
       "--target", "0123456789abcdef0123456789abcdef01234567",
       "--title", "GameTool v2.0.0 (01234567)",
-      "--notes", "Windows installer for commit 0123456789abcdef0123456789abcdef01234567.",
+      "--notes-file", "changelogs/2.0.0.md",
       "--latest",
     ]);
 });

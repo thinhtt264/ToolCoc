@@ -1,0 +1,45 @@
+name: Notify Discord
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      verified_commit:
+        type: string
+        required: true
+    secrets:
+      DISCORD_WEBHOOK_URL:
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: discord-release-announcement
+  cancel-in-progress: false
+
+jobs:
+  announce:
+    if: inputs.verified_commit != '' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.verified_commit || github.sha }}
+          persist-credentials: false
+
+      - name: Install uv for manual verification
+        if: inputs.verified_commit == ''
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+
+      - name: Verify published version and downloads before a manual announcement
+        if: inputs.verified_commit == ''
+        run: uv run python tools/verify_manifest.py
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Announce verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: bun scripts/notify-discord.ts
